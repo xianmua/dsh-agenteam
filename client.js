@@ -316,7 +316,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.53'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.54'),
               ),
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, '多 AI 成员组队 · 围绕问题讨论 · 自动产出结论'),
             ),
@@ -674,6 +674,9 @@ window.__ModuleLoader__.load({
       const [anchorEdit, setAnchorEdit] = React.useState(false);
       const [anchorEditTopic, setAnchorEditTopic] = React.useState('');
       const [anchorEditItems, setAnchorEditItems] = React.useState('');
+      // 折叠：已完成项默认收进一行（关掉即视为收尾，防止撑爆定长状态卡）
+      const [anchorDoneOpen, setAnchorDoneOpen] = React.useState(false);
+      const [todosDoneOpen, setTodosDoneOpen] = React.useState(false);
       // 记忆上次阅览位置：按房间保存（localStorage，刷新后仍在）
       const listRef = React.useRef(null);
       const atBottomRef = React.useRef(true);
@@ -812,14 +815,26 @@ window.__ModuleLoader__.load({
       // 定长滚动状态卡：运行态/轮次/模式/消息/锚点与待办完成度（随 1s 轮询滚动更新）
       const anchorItems = (room.anchor && room.anchor.items) || [];
       const anchorDone = anchorItems.filter((x) => x.done).length;
+      const anchorActive = anchorItems.filter((x) => !x.done);
+      const anchorDoneList = anchorItems.filter((x) => x.done);
       const todoItems = room.todos || [];
       const todoDone = todoItems.filter((x) => x.done).length;
+      const todoActive = todoItems.filter((x) => !x.done);
+      const todoDoneList = todoItems.filter((x) => x.done);
       const pct = (d, t) => (t ? Math.round((d / t) * 100) : 0);
       const bar = (color) => ({
         display: 'inline-block', width: 46, height: 4, borderRadius: 2, verticalAlign: 'middle',
         background: 'var(--dsw-alias-border-l2)', overflow: 'hidden',
       });
       const fill = (color, w) => ({ display: 'block', height: '100%', width: `${w}%`, borderRadius: 2, background: color });
+      // 折叠行的通用渲染：已完成 n 项 ▸ 展开/折叠
+      const doneFold = (open, setOpen, n, accent) =>
+        n > 0
+          ? h('button', {
+              style: { ...miniBtn, alignSelf: 'flex-start', color: 'var(--dsw-alias-label-secondary)', fontSize: 11 },
+              onClick: () => setOpen(!open),
+            }, open ? `▾ 已完成 ${n} 项（折叠）` : `▸ 已完成 ${n} 项`)
+          : null;
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 1180, width: '100%', margin: '0 auto', padding: '12px 16px 20px', flex: 1, minHeight: 0, height: 'calc(100vh - var(--dsh-frame-top-clearance, 0px))', maxHeight: 'calc(100vh - var(--dsh-frame-top-clearance, 0px))', boxSizing: 'border-box', overflowY: 'auto' } },
         h('div', { style: card },
@@ -883,10 +898,18 @@ window.__ModuleLoader__.load({
                     room.anchor && room.anchor.topic ? h('div', { style: { fontSize: 12, fontWeight: 600 } }, room.anchor.topic) : null,
                     (room.anchor && room.anchor.items.length)
                       ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
-                          room.anchor.items.map((it) => h('label', { key: it.id, style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12 } },
-                            h('input', { type: 'checkbox', checked: Boolean(it.done), onChange: () => checkItem('anchor', it.id, !it.done) }),
-                            h('span', { style: { textDecoration: it.done ? 'line-through' : undefined, opacity: it.done ? 0.6 : 1 } }, it.text),
+                          anchorActive.map((it) => h('label', { key: it.id, style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12 } },
+                            h('input', { type: 'checkbox', checked: false, onChange: () => checkItem('anchor', it.id, true) }),
+                            h('span', {}, it.text),
                           )),
+                          doneFold(anchorDoneOpen, setAnchorDoneOpen, anchorDoneList.length),
+                          anchorDoneOpen
+                            ? anchorDoneList.map((it) => h('label', { key: it.id, style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, opacity: 0.55 } },
+                                h('input', { type: 'checkbox', checked: true, onChange: () => checkItem('anchor', it.id, false) }),
+                                h('span', { style: { textDecoration: 'line-through' } }, it.text),
+                                h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))' } }, '已归档'),
+                              ))
+                            : null,
                         )
                       : null,
                   ),
@@ -895,13 +918,24 @@ window.__ModuleLoader__.load({
           ? h('div', { style: { ...card, gap: 5 } },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
                 h('span', { style: { fontWeight: 700, fontSize: 12 } }, '✅ 待办（讨论自动汇总）'),
-                h('span', { style: { ...muted, fontSize: 11 } }, '收尾时由主持人从讨论中提取，可勾选'),
+                h('span', { style: { ...muted, fontSize: 11 } }, todoActive.length ? '收尾时由主持人从讨论中提取，可勾选' : '已全部勾选，视为收尾'),
+                todoActive.length === 0 && todoItems.length > 0
+                  ? h('span', { style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-success-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, '已收尾')
+                  : null,
               ),
               h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
-                room.todos.map((it) => h('label', { key: it.id, style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12 } },
-                  h('input', { type: 'checkbox', checked: Boolean(it.done), onChange: () => checkItem('todos', it.id, !it.done) }),
-                  h('span', { style: { textDecoration: it.done ? 'line-through' : undefined, opacity: it.done ? 0.6 : 1 } }, it.text),
+                todoActive.map((it) => h('label', { key: it.id, style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12 } },
+                  h('input', { type: 'checkbox', checked: false, onChange: () => checkItem('todos', it.id, true) }),
+                  h('span', {}, it.text),
                 )),
+                doneFold(todosDoneOpen, setTodosDoneOpen, todoDoneList.length),
+                todosDoneOpen
+                  ? todoDoneList.map((it) => h('label', { key: it.id, style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, opacity: 0.55 } },
+                      h('input', { type: 'checkbox', checked: true, onChange: () => checkItem('todos', it.id, false) }),
+                      h('span', { style: { textDecoration: 'line-through' } }, it.text),
+                      h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))' } }, '已归档'),
+                    ))
+                  : null,
               ),
             )
           : null,

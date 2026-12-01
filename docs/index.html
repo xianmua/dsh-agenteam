@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Agenteam · 多 AI 成员组队讨论插件</title>
+<meta name="description" content="Agenteam — DeepSeek Harness 插件：把多个 AI 模型组建成可配置的团队，多模式圆桌讨论，有锚点、有收尾、可落地。" />
+<style>
+  :root {
+    --bg: #0b1020;
+    --bg-2: #101734;
+    --card: #151d3d;
+    --card-2: #1a2350;
+    --line: rgba(148, 163, 255, 0.16);
+    --text: #eef1ff;
+    --text-2: #a7b0d6;
+    --text-3: #6e77a8;
+    --acc-1: #7a7cff;
+    --acc-2: #3fc1c9;
+    --acc-3: #f0a63a;
+    --good: #2bbd7e;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    background:
+      radial-gradient(1200px 600px at 15% -10%, rgba(122,124,255,0.22), transparent 60%),
+      radial-gradient(1000px 500px at 90% 0%, rgba(63,193,201,0.16), transparent 55%),
+      var(--bg);
+    color: var(--text);
+    line-height: 1.65;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  /* nav */
+  nav {
+    position: sticky; top: 0; z-index: 10;
+    background: rgba(11,16,32,0.72);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--line);
+  }
+  nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 17px; letter-spacing: .2px; }
+  .brand .logo {
+    width: 32px; height: 32px; border-radius: 9px;
+    display: grid; place-items: center; font-size: 17px;
+    background: linear-gradient(135deg, var(--acc-1), var(--acc-2));
+    box-shadow: 0 4px 18px rgba(122,124,255,0.45);
+  }
+  .nav-links { display: flex; align-items: center; gap: 22px; font-size: 14px; }
+  .nav-links a { color: var(--text-2); text-decoration: none; transition: color .15s; }
+  .nav-links a:hover { color: var(--text); }
+  .btn-gh {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 7px 14px; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--text);
+    font-size: 13px; text-decoration: none;
+    transition: border-color .15s, background .15s;
+  }
+  .btn-gh:hover { border-color: var(--acc-1); background: rgba(122,124,255,0.1); }
+
+  /* hero */
+  header.hero { padding: 96px 0 72px; text-align: center; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 5px 14px; border-radius: 999px;
+    border: 1px solid var(--line); background: rgba(255,255,255,0.04);
+    font-size: 12.5px; color: var(--text-2);
+  }
+  .pill b { color: var(--good); font-weight: 600; }
+  h1 {
+    margin: 22px 0 14px;
+    font-size: clamp(38px, 7vw, 64px);
+    line-height: 1.1; letter-spacing: -1px; font-weight: 800;
+    background: linear-gradient(100deg, #fff 20%, var(--acc-1) 55%, var(--acc-2) 85%);
+    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .tagline { max-width: 640px; margin: 0 auto 30px; color: var(--text-2); font-size: 17px; }
+  .tagline strong { color: var(--text); }
+  .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 12px 26px; border-radius: 999px; text-decoration: none;
+    font-size: 15px; font-weight: 600; transition: transform .12s, box-shadow .12s;
+  }
+  .btn:hover { transform: translateY(-2px); }
+  .btn-primary {
+    color: #fff;
+    background: linear-gradient(135deg, var(--acc-1), #5f6bff 70%);
+    box-shadow: 0 8px 30px rgba(122,124,255,0.4);
+  }
+  .btn-secondary { color: var(--text); border: 1px solid var(--line); background: rgba(255,255,255,0.05); }
+
+  /* sections */
+  section { padding: 64px 0; }
+  .sec-head { text-align: center; margin-bottom: 44px; }
+  .kicker {
+    font-size: 13px; letter-spacing: 2px; text-transform: uppercase;
+    color: var(--acc-2); font-weight: 700;
+  }
+  h2 { font-size: clamp(26px, 4vw, 36px); font-weight: 800; letter-spacing: -0.5px; margin: 10px 0 12px; }
+  .sec-head p { color: var(--text-2); max-width: 560px; margin: 0 auto; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+  .card {
+    background: linear-gradient(160deg, var(--card), var(--card-2));
+    border: 1px solid var(--line); border-radius: 16px;
+    padding: 24px; transition: transform .15s, border-color .15s;
+  }
+  .card:hover { transform: translateY(-4px); border-color: rgba(122,124,255,0.45); }
+  .card .ic {
+    width: 40px; height: 40px; border-radius: 11px; font-size: 20px;
+    display: grid; place-items: center; margin-bottom: 14px;
+    background: rgba(122,124,255,0.14); border: 1px solid rgba(122,124,255,0.25);
+  }
+  .card h3 { font-size: 16.5px; margin-bottom: 8px; }
+  .card p { color: var(--text-2); font-size: 13.8px; }
+
+  /* steps */
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; counter-reset: step; }
+  .step {
+    background: rgba(255,255,255,0.04);
+    border: 1px solid var(--line); border-radius: 14px; padding: 22px;
+    position: relative;
+  }
+  .step::before {
+    counter-increment: step; content: counter(step);
+    position: absolute; top: 18px; right: 18px;
+    font-size: 30px; font-weight: 800; color: rgba(122,124,255,0.35);
+  }
+  .step h3 { font-size: 15.5px; margin-bottom: 8px; }
+  .step p { color: var(--text-2); font-size: 13.5px; }
+
+  /* code */
+  .codeblock {
+    background: #0a0f22; border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px 20px; margin: 14px 0 6px; font-size: 13.5px; overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+    color: #c9d3ff;
+  }
+  .codeblock .c { color: var(--text-3); }
+  .codeblock .k { color: var(--acc-2); }
+  .codeblock .s { color: #ffd28a; }
+
+  /* features list */
+  .list { display: grid; gap: 12px; max-width: 760px; margin: 0 auto; }
+  .li { display: flex; gap: 12px; align-items: flex-start; color: var(--text-2); font-size: 14.5px; }
+  .li .dot { flex: none; width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; margin-top: 2px; background: rgba(43,189,126,0.16); border: 1px solid rgba(43,189,126,0.35); color: var(--good); }
+
+  footer { border-top: 1px solid var(--line); padding: 34px 0 40px; color: var(--text-3); font-size: 13px; }
+  footer .wrap { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+  footer a { color: var(--text-2); text-decoration: none; }
+  footer a:hover { color: var(--text); }
+
+  @media (max-width: 640px) {
+    header.hero { padding: 70px 0 48px; }
+    .nav-links a:not(.btn-gh) { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <div class="brand"><div class="logo">🛰️</div> Agenteam</div>
+    <div class="nav-links">
+      <a href="#features">功能</a>
+      <a href="#how">玩法</a>
+      <a href="#install">安装</a>
+      <a href="#privacy">隐私</a>
+      <a class="btn-gh" href="https://github.com/xianmua/dsh-agenteam" target="_blank" rel="noopener">⭐ GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <span class="pill">DeepSeek Harness 插件 · <b>v0.51</b> · MIT License</span>
+    <h1>Agenteam</h1>
+    <p class="tagline">
+      把多个 AI 模型组建成一支 <strong>可配置的团队</strong>，
+      用选定的讨论模式围绕议题展开圆桌讨论——
+      <strong>有锚点、有收尾、可落地</strong>。
+    </p>
+    <div class="cta">
+      <a class="btn btn-primary" href="#install">🚀 开始安装</a>
+      <a class="btn btn-secondary" href="https://github.com/xianmua/dsh-agenteam" target="_blank" rel="noopener">查看源码</a>
+    </div>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Features</div>
+      <h2>为什么用它？</h2>
+      <p>讨论不再"轮流各说各话"——锚点、纠偏、收尾、待办，环环闭环。</p>
+    </div>
+    <div class="grid">
+      <div class="card"><div class="ic">🧑‍💻</div><h3>独立人格成员</h3><p>每个成员可设置独立人格 Prompt（性格 / 立场 / 说话风格），同一个模型在不同房间还能扮演不同角色。</p></div>
+      <div class="card"><div class="ic">💬</div><h3>三种讨论模式</h3><p>主持人模式（默认）/ 抢答模式 / 自由讨论。主持人每 2 轮出一份会议纪要，判定可收尾自动结束。</p></div>
+      <div class="card"><div class="ic">📍</div><h3>会前锚点清单</h3><p>创建房间时填议题 + 下一步动作清单，锚点卡片置顶展示，讨论中随时勾选完成，杜绝跑题。</p></div>
+      <div class="card"><div class="ic">✋</div><h3>主持人收尾 @提问者</h3><p>总结末尾固定「@提问者：讨论已收尾，请指示」——模型不再自行延伸话题，把控制权交还给你。</p></div>
+      <div class="card"><div class="ic">✅</div><h3>自动待办卡片</h3><p>收尾时主持人从讨论中自动提取可落地的下一步动作，生成房间内可勾选的待办卡片。</p></div>
+      <div class="card"><div class="ic">➕</div><h3>成员可增可减</h3><p>大模型默认不选、按需勾选；角色成员通过多选面板随时添加/移除，角色本身保留可复用。</p></div>
+      <div class="card"><div class="ic">⚡</div><h3>发话即开聊</h3><p>在房间里输入第一句话就自动开始讨论，你的发言就是开场议题，无需先点"开始"。</p></div>
+      <div class="card"><div class="ic">🛠️</div><h3>预选团队模板</h3><p>内置开发 / 产品 / 营销 / 学术 / 创业 5 套团队模板，一键拉群开箱即用。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="how" style="background: linear-gradient(180deg, transparent, rgba(122,124,255,0.06));">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Quick Start</div>
+      <h2>四步开始一场有产出的讨论</h2>
+    </div>
+    <div class="steps">
+      <div class="step"><h3>准备 API</h3><p>准备一个或多个 OpenAI 兼容 API（baseUrl + apiKey + model）。</p></div>
+      <div class="step"><h3>组建团队</h3><p>用预选团队一键拉群，或手动添加 Agent、配置每个人的人格。</p></div>
+      <div class="step"><h3>新建房间</h3><p>填标题、勾选成员、按需添加角色、写议题与下一步清单，创建并进入。</p></div>
+      <div class="step"><h3>发话开聊</h3><p>输入第一句话自动开始讨论；收尾后自动出总结 + 待办，@提问者 等你拍板。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Install</div>
+      <h2>安装</h2>
+      <p>作为 DSH bundle 安装到 profile，重启或 HMR 生效。</p>
+    </div>
+    <div class="codeblock">
+<span class="c"># 1. 在你的 profile（如 web）package.json 中加入 bundle</span><br/>
+"dsh-agenteam": <span class="s">"link:&lt;本目录&gt;"</span><br/><br/>
+<span class="c"># 2. 加入 dsh.profile.bundles 列表，并确保 cordis.patch.yml 含以下行</span><br/>
+<span class="k">- insert:</span><br/>
+&nbsp;&nbsp;<span class="k">- id:</span> dsh-agenteam<br/>
+&nbsp;&nbsp;&nbsp;&nbsp;name: dsh-agenteam<br/>
+&nbsp;&nbsp;&nbsp;&nbsp;config: {}
+    </div>
+  </div>
+</section>
+
+<section id="privacy" style="background: linear-gradient(180deg, transparent, rgba(63,193,201,0.06));">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="kicker">Privacy</div>
+      <h2>数据与隐私</h2>
+    </div>
+    <div class="list">
+      <div class="li"><span class="dot">✓</span> Agent 与房间数据仅存于本机 profile 的 <code>data/dsh-agenteam/store.json</code>。</div>
+      <div class="li"><span class="dot">✓</span> 插件包内不含任何预置端点或密钥；apiKey 只用于向你自己配置的端点发请求。</div>
+      <div class="li"><span class="dot">✓</span> 所有模型调用全部发往你配置的自定义端点，模型没有直接读写房间数据的工具。</div>
+      <div class="li"><span class="dot">✓</span> 没有第三方中转，没有遥测。</div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Agenteam · DeepSeek Harness 插件 · MIT License</span>
+    <span><a href="https://github.com/xianmua/dsh-agenteam" target="_blank" rel="noopener">github.com/xianmua/dsh-agenteam</a></span>
+  </div>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,10 @@
+# 运行时数据（可能包含用户配置的端点 apiKey）
+data/
+store.json
+*.tmp
+
+# 依赖与本地文件
+node_modules/
+*.log
+.DS_Store
+Thumbs.db

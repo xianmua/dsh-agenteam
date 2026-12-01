@@ -1,0 +1,1036 @@
+/**
+ * dsh-agenteam — Host plugin
+ *
+ * 功能（v0.1 MVP）：
+ *  1. 端点管理：自定义 OpenAI 兼容 API（baseUrl + apiKey + model + 人设），
+ *     可增删改、可一键"测试"连通性。
+ *  2. 聊天室：创建一个房间，指定主题、选择参与讨论的模型成员，
+ *     可指定由哪个模型担任「总结者」。
+ *  3. 多模型讨论：启动后各成员按序围绕主题轮流发言（互相可见完整转录），
+ *     用户可随时插话；"停止"立即中断。模型回复带"讨论结束"字样时自动收尾。
+ *  4. 讨论总结：讨论停止后（手动停止或自然收尾），指定模型通读全部转录，
+ *     输出结构化总结（背景 / 各方观点 / 共识与分歧 / 结论方案 / 遗留问题），
+ *     以「📋 讨论总结」消息附在房间末尾；可随时重新生成。
+ *
+ * 信任模型：所有写操作都来自用户本人操作的设置页/聊天室界面（RPC 同源），
+ * 模型（对话 agent）没有直接改聊天室数据的工具。
+ *
+ * 隐私：端点 apiKey 明文存在 profile 的 data/dsh-agenteam/store.json（本机）；
+ * 仅用于向用户配置的端点发请求。所有模型调用都是用户配置的自定义端点，
+ * 插件不内置任何第三方中转。
+ */
+
+import fs from 'node:fs';
+import { resolvePaths, getStore, persist } from './store.js';
+
+const PLUGIN_ID = 'dsh-agenteam';
+const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
+
+/* ---------------------------------------------------------------- config */
+
+// 去掉「名字 123」这类旧版一键建队留下的数字后缀，用于识别重复成员
+function stripNameSuffix(name) {
+  const s = String(name || '').trim();
+  return /^(.*?)\s+\d+$/.test(s) ? s.replace(/\s+\d+$/, '') : s;
+}
+
+const num = (v, d, min, max) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d;
+};
+
+function normalize(raw) {
+  const c = raw && typeof raw === 'object' ? raw : {};
+  return {
+    enabled: c.enabled !== false,
+    maxHistory: num(c.maxHistory, 40, 5, 200),      // 拼给模型看的最近消息条数
+    turnDelayMs: num(c.turnDelayMs, 600, 0, 10000), // 每两个成员发言之间的间隔
+    requestTimeoutMs: num(c.requestTimeoutMs, 90000, 5000, 300000),
+    replyHint: num(c.replyHint, 200, 30, 800),      // 人设里建议的回复字数上限
+    summarizeMaxMessages: num(c.summarizeMaxMessages, 120, 10, 400), // 总结时最多参考的消息条数
+    moderatorEveryRounds: num(c.moderatorEveryRounds, 2, 1, 6),      // 每 N 轮主持人介入一次（0=关闭）
+    moderatorMaxMessages: num(c.moderatorMaxMessages, 40, 10, 200),  // 主持人参考的最近消息条数
+    maxRounds: num(c.maxRounds, 10, 1, 200),                          // 最多讨论轮数，到点自动收尾（0=不限）
+  };
+}
+
+/* ---------------------------------------------------------------- helpers */
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const uid = (prefix) => `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const clip = (s, n) => String(s ?? '').slice(0, n);
+
+function maskEndpoint(ep) {
+  // model=大模型连接（api 提供、无人格）；role=角色成员（有人格/prompt 的按角色处理，不混进大模型列表）
+  const kind = (ep.kind === 'role' || (ep.kind !== 'model' && Boolean(ep.persona))) ? 'role' : 'model';
+  return {
+    id: ep.id,
+    name: ep.name,
+    baseUrl: ep.baseUrl,
+    model: ep.model,
+    persona: ep.persona,
+    temperature: ep.temperature,
+    color: ep.color,
+    hasKey: Boolean(ep.apiKey),
+    kind,
+  };
+}
+
+/* ------------------------------------------------------------ LLM call */
+
+/**
+ * 向 OpenAI 兼容端点发起一次非流式 chat/completions。
+ * 兼容 baseUrl 已带 /v1 或已带 /chat/completions 的写法。
+ */
+async function askModel(ep, messages, cfg, signal) {
+  const base = String(ep.baseUrl || '').trim().replace(/\/+$/, '');
+  if (!base) throw new Error('端点缺少 baseUrl');
+  const url = /\/chat\/completions$/.test(base) ? base : `${base}/chat/completions`;
+  const timeoutCtl = new AbortController();
+  const timer = setTimeout(() => timeoutCtl.abort(), cfg.requestTimeoutMs);
+  // 额外 signal 用于并发抢答时取消未中签的请求
+  const sig = signal ? AbortSignal.any([timeoutCtl.signal, signal]) : timeoutCtl.signal;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(ep.apiKey ? { Authorization: `Bearer ${ep.apiKey}` } : {}),
+      },
+      body: JSON.stringify({
+        model: ep.model,
+        messages,
+        temperature: num(ep.temperature, 0.7, 0, 2),
+        stream: false,
+      }),
+      signal: sig,
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} ${clip(text, 200)}`);
+    }
+    let data;
+    try { data = JSON.parse(text); } catch { throw new Error('响应不是合法 JSON'); }
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || !content.trim()) {
+      throw new Error('响应里没有 choices[0].message.content');
+    }
+    return content.trim();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* -------------------------------------------------------- discussion */
+
+function memberEndpoints(store, room) {
+  return (room.memberIds || [])
+    .map((id) => store.endpoints.find((e) => e.id === id))
+    .filter(Boolean);
+}
+
+function buildPersona(ep, room, cfg) {
+  // 房间内角色优先：room.memberRoles[ep.id] 是该成员在本房间单独配置的人格；没有则用成员全局人格
+  const base = (((room.memberRoles && room.memberRoles[ep.id]) || '').trim() || (ep.persona || '')).trim();
+  const topic = room.topic || room.title || '未命名话题';
+  const hint = `回复请用中文，简洁（建议不超过 ${cfg.replyHint} 字），围绕主题发言，` +
+    '可以 @其他成员的名字 提问/反驳/补充，但不要替别人发言，不要复述规则。';
+  return base
+    ? `${base}\n\n你正在参与多模型群聊「${room.title}」，主题：${topic}。${hint}`
+    : `你是「${ep.name}」（模型 ${ep.model}），正在参与多模型群聊「${room.title}」，主题：${topic}。${hint}`;
+}
+
+/** 把房间转录折叠成给模型的 messages（系统人设 + 最近 maxHistory 条发言）。 */
+function buildMessages(ep, room, cfg) {
+  const messages = [{ role: 'system', content: buildPersona(ep, room, cfg) }];
+  const tail = room.messages.slice(-cfg.maxHistory);
+  for (const m of tail) {
+    if (m.kind === 'system') {
+      messages.push({ role: 'user', content: `【系统】${m.content}` });
+    } else {
+      messages.push({ role: 'user', content: `${m.name}：${m.content}` });
+    }
+  }
+  return messages;
+}
+
+async function runDiscussion(ctx, cfg, paths, store, room) {
+  if (room.loop) return;
+  room.loop = true;
+  let endedByKeyword = false;
+  let round = 0;
+  while (room.running) {
+    const members = memberEndpoints(store, room);
+    if (!members.length) {
+      appendMessage(room, { kind: 'system', name: '系统', content: '房间里没有可用成员端点，讨论已结束。' });
+      room.running = false;
+      break;
+    }
+    round += 1;
+    if (room.mode === 'rush') {
+      // 抢答模式：主持人出题 → 全体并行抢答 → 先答到者发言
+      try {
+        const ended = await rushTurn(ctx, cfg, paths, store, room);
+        if (ended) {
+          room.running = false;
+          endedByKeyword = true;
+        }
+      } catch (e) {
+        appendMessage(room, {
+          kind: 'system', name: '系统',
+          content: `[抢答模式] 本轮异常：${clip(String(e?.message ?? e), 160)}`,
+        });
+      }
+      persist(paths.dataDir);
+      if (room.running && cfg.turnDelayMs > 0) await sleep(cfg.turnDelayMs);
+    } else {
+      for (const ep of members) {
+        if (!room.running) break;
+        try {
+          const messages = buildMessages(ep, room, cfg);
+          const content = await askModel(ep, messages, cfg);
+          appendMessage(room, { kind: 'model', name: ep.name, endpointId: ep.id, color: ep.color, content });
+          if (/^\s*(讨论结束|结束讨论)\s*[。！!.]?\s*$/.test(content.slice(0, 40))) {
+            room.running = false;
+            endedByKeyword = true;
+          }
+        } catch (e) {
+          appendMessage(room, {
+            kind: 'system', name: '系统',
+            content: `[${ep.name}] 调用失败：${clip(String(e?.message ?? e), 200)}（可在设置里用"测试"排查端点）`,
+          });
+        }
+        persist(paths.dataDir);
+        if (room.running && cfg.turnDelayMs > 0) await sleep(cfg.turnDelayMs);
+      }
+      // 主持人模式：每 N 轮总结共识/分歧/待解决清单并点名下一轮。
+      if (room.mode === 'moderator' && room.running && cfg.moderatorEveryRounds > 0 && round % cfg.moderatorEveryRounds === 0) {
+        try {
+          const ended = await moderatorTurn(cfg, paths, store, room);
+          if (ended) {
+            room.running = false;
+            endedByKeyword = true;
+          }
+        } catch (e) {
+          console.warn(`[${PLUGIN_ID}] 主持人调用失败：${String(e?.message ?? e).slice(0, 120)}`);
+        }
+      }
+    }
+    // 轮次上限：到点自动收尾（视为自然收尾，触发自动总结），防止无限讨论。
+    if (room.running && cfg.maxRounds > 0 && round >= cfg.maxRounds) {
+      appendMessage(room, { kind: 'system', name: '系统', content: `已达轮次上限（${cfg.maxRounds} 轮），讨论自动收尾。` });
+      room.running = false;
+      endedByKeyword = true;
+    }
+    // 一轮结束。若配置了轮次上限则到点收尾；否则继续直到用户停止。
+  }
+  room.loop = false;
+  persist(paths.dataDir);
+  // 自然收尾（模型说出"讨论结束"或主持人判定可收尾）时自动产出总结，让讨论有个结论。
+  if (endedByKeyword) {
+    try {
+      await summarizeRoom(cfg, paths, store, room);
+    } catch (e) {
+      console.warn(`[${PLUGIN_ID}] 自动总结失败：${String(e?.message ?? e).slice(0, 120)}`);
+    }
+  }
+}
+
+const MODERATOR_SYSTEM = `你是这场多模型讨论的会议主持人。请通读下方最近讨论记录，输出一份简短中文会议纪要（不超过 200 字），必须包含：
+【已共识】已经达成一致、且连续两轮无人反驳的观点。
+【分歧点】仍在争论的核心分歧。
+【待解决】尚未得到答复/尚未闭环的问题清单，逐条编号。
+【下一步】点名一位成员回应某一项待解决问题，格式："@成员名：请回应第 N 项……"；同时提醒全体：先回应点名问题，再补充新观点。
+规则：若待解决清单已清空或已形成明确结论，则以「可以收尾」四字结尾。不要复述对话原文，不要评价观点对错。`;
+
+const MODERATOR_COLOR = '#c065f0';
+
+/** 主持/总结模型：创建房间时选定「主持 / 总结」同一个端点，缺省取第一个成员。 */
+function moderatorEndpoint(store, room) {
+  return (room.summarizerId && store.endpoints.find((e) => e.id === room.summarizerId))
+    || memberEndpoints(store, room)[0];
+}
+
+async function moderatorTurn(cfg, paths, store, room) {
+  const ep = moderatorEndpoint(store, room);
+  if (!ep) return false;
+  const tail = room.messages.slice(-cfg.moderatorMaxMessages);
+  if (!tail.length) return false;
+  const transcript = tail
+    .map((m) => (m.kind === 'system' ? `【系统】${m.content}` : `${m.name}：${m.content}`))
+    .join('\n');
+  const content = await askModel(ep, [
+    { role: 'system', content: MODERATOR_SYSTEM },
+    { role: 'user', content: `讨论记录（节选）：\n\n${transcript}` },
+  ], cfg);
+  appendMessage(room, { kind: 'moderator', name: '主持人', endpointId: ep.id, color: MODERATOR_COLOR, content });
+  persist(paths.dataDir);
+  return /可以收尾/.test(content.slice(0, 120));
+}
+
+const RUSH_QUESTION_SYSTEM = `你是这场抢答讨论的出题人。请通读下方最近讨论记录，提炼当前最关键、尚未解决的一个问题，用一句直接的问句提出（不要解释、不要复述记录），作为下一轮全体抢答的题目。
+若待解决清单已清空或已形成明确结论，则只回复「可以收尾」。`;
+
+/** 抢答一轮：主持人/总结模型出题 → 全体成员并行抢答 → 先答到者发言（其余请求随即中断）。 */
+async function rushTurn(ctx, cfg, paths, store, room) {
+  const members = memberEndpoints(store, room);
+  if (!members.length) throw new Error('没有可用成员端点');
+  const ep = moderatorEndpoint(store, room);
+  // 成员还没发言过（第一轮）时，不调用主持人出题——直接用主题出题，避免空转录被判定「可以收尾」。
+  const hasMemberTurns = room.messages.some((m) => m.kind === 'model' || m.kind === 'rush');
+  let question = room.topic || room.title;
+  if (ep && hasMemberTurns) {
+    try {
+      const tail = room.messages.slice(-cfg.moderatorMaxMessages);
+      const transcript = tail
+        .map((m) => (m.kind === 'system' ? `【系统】${m.content}` : `${m.name}：${m.content}`))
+        .join('\n');
+      const q = await askModel(ep, [
+        { role: 'system', content: RUSH_QUESTION_SYSTEM },
+        { role: 'user', content: `讨论记录（节选）：\n\n${transcript}` },
+      ], cfg);
+      if (/可以收尾/.test(q.slice(0, 120))) return true;
+      question = q.trim();
+    } catch (e) {
+      console.warn(`[${PLUGIN_ID}] 出题失败，退回主题出题：${String(e?.message ?? e).slice(0, 100)}`);
+    }
+  }
+  appendMessage(room, { kind: 'moderator', name: '主持人', endpointId: ep?.id, color: MODERATOR_COLOR, content: `【抢答】${question}` });
+  persist(paths.dataDir);
+  // 并行抢答：所有成员同时作答，第一个成功返回者胜出，其余请求立即中断。
+  const shared = new AbortController();
+  const tasks = members.map(async (member) => {
+    try {
+      const content = await askModel(member, buildMessages(member, room, cfg), cfg, shared.signal);
+      return { ep: member, content };
+    } catch {
+      return { ep: member, content: null };
+    }
+  });
+  const winner = await raceFirstSuccess(tasks);
+  shared.abort();
+  if (winner && winner.content) {
+    appendMessage(room, { kind: 'rush', name: winner.ep.name, endpointId: winner.ep.id, color: winner.ep.color, content: winner.content });
+    persist(paths.dataDir);
+    if (/^\s*(讨论结束|结束讨论)\s*[。！!.]?\s*$/.test(winner.content.slice(0, 40))) return true;
+  }
+  return false;
+}
+
+/** 返回第一个成功（带 content）的结果；全部失败则返回 null。 */
+function raceFirstSuccess(tasks) {
+  return new Promise((resolve) => {
+    let done = false;
+    let remaining = tasks.length;
+    for (const p of tasks) {
+      p.then((r) => {
+        if (done) return;
+        if (r && r.content) {
+          done = true;
+          resolve(r);
+          return;
+        }
+        remaining -= 1;
+        if (remaining === 0) resolve(null);
+      }).catch(() => {
+        remaining -= 1;
+        if (remaining === 0) resolve(null);
+      });
+    }
+  });
+}
+
+const SUMMARY_SYSTEM = `你是这场多模型圆桌讨论的主持人兼记录员。请通读下方完整讨论记录，输出一份中文结构化总结，要求：
+一、讨论背景：一句话复述本场议题。
+二、各方观点：按参与者列出核心立场与理由，每人 1-2 句。
+三、共识与分歧：大家一致认同的点；以及仍在争论的分歧点。
+四、结论与方案：综合讨论给出你认为最合理的一个解决方向或结论，明确以「结论：」开头，并给理由；若议题是决策/问题类，这一条必须给出可执行的答案。
+五、遗留问题：若有，列出 1-3 条。
+六、收尾请示：最后必须原样以这一行结尾：「@提问者：讨论已收尾。请指示：① 采纳并落地 ② 继续补充 ③ 另起议题」
+不要替提问者做决定，不要自行延伸新话题；讨论已结束，把下一步控制权交还给提问者。
+用清晰标题和要点输出，不要复述对话原文，不要超过 650 字。`;
+
+const TODO_SYSTEM = `你是讨论记录员。请从讨论记录中提取具体、可落地的下一步动作/待办（最多 8 条）。每行一条，以「- 」开头；若确实没有，只输出「- （无）」。不要解释、不要编号说明。`;
+
+async function summarizeRoom(cfg, paths, store, room) {
+  if (room.summarizing) return { ok: true, pending: true };
+  const ep = (room.summarizerId && store.endpoints.find((e) => e.id === room.summarizerId))
+    || memberEndpoints(store, room)[0];
+  if (!ep) throw new Error('没有可用的总结模型（端点可能已被删除）');
+  if (!room.messages.length) throw new Error('还没有讨论内容');
+  room.summarizing = true;
+  persist(paths.dataDir);
+  try {
+    const tail = room.messages.slice(-cfg.summarizeMaxMessages);
+    const transcript = tail
+      .map((m) => (m.kind === 'system' ? `【系统】${m.content}` : `${m.name}：${m.content}`))
+      .join('\n');
+    const content = await askModel(ep, [
+      { role: 'system', content: SUMMARY_SYSTEM },
+      { role: 'user', content: `讨论记录如下：\n\n${transcript}` },
+    ], cfg);
+    // 替换末尾已有的总结（可重新生成），否则追加
+    if (room.messages.length && room.messages[room.messages.length - 1].kind === 'summary') {
+      const last = room.messages[room.messages.length - 1];
+      last.content = content;
+      last.ts = new Date().toISOString();
+      last.color = ep.color;
+    } else {
+      appendMessage(room, { kind: 'summary', name: '讨论总结', endpointId: ep.id, color: ep.color, content });
+    }
+    // 自动汇总待办卡片：从讨论中抽取可落地的下一步动作（失败不影响总结）
+    let todos = [];
+    try {
+      const raw = await askModel(ep, [
+        { role: 'system', content: TODO_SYSTEM },
+        { role: 'user', content: `讨论记录如下：\n\n${transcript}` },
+      ], cfg);
+      todos = String(raw || '')
+        .split('\n')
+        .map((l) => l.replace(/^[-*\s]+/, '').trim())
+        .filter((t) => t && t !== '（无）' && !/^(无|暂无)/.test(t))
+        .slice(0, 8)
+        .map((text) => ({ id: uid('i'), text: clip(text, 300), done: false }));
+    } catch (e) { /* 待办提取失败不阻塞总结 */ }
+    room.todos = todos;
+    persist(paths.dataDir);
+    return { ok: true };
+  } finally {
+    room.summarizing = false;
+    persist(paths.dataDir);
+  }
+}
+
+function appendMessage(room, m) {
+  room.messages.push({ id: uid('m'), ts: new Date().toISOString(), ...m });
+  if (room.messages.length > 400) room.messages = room.messages.slice(-400);
+}
+
+function roomSummary(r, store) {
+  const members = memberEndpoints(store, r).map((e) => e.name);
+  const summarizer = (r.summarizerId && store.endpoints.find((e) => e.id === r.summarizerId)) || null;
+  const mode = MODES.includes(r.mode) ? r.mode : 'moderator';
+  return {
+    id: r.id,
+    title: r.title,
+    topic: r.topic,
+    mode,
+    modeLabel: MODE_LABEL[mode],
+    running: Boolean(r.running),
+    summarizing: Boolean(r.summarizing),
+    members,
+    summarizer: summarizer ? summarizer.name : null,
+    moderator: summarizer ? summarizer.name : null, // 主持与总结同一个模型
+    messageCount: r.messages.length,
+    updatedAt: r.messages.length ? r.messages[r.messages.length - 1].ts : r.createdAt,
+    // 房间内成员角色（每个房间独立）：含角色文本，供「成员角色」设置面板使用
+    memberRoles: r.memberRoles || {},
+    // 会前锚点（议题 + 下一步清单）与自动汇总的待办卡片
+    anchor: r.anchor || null,
+    todos: r.todos || [],
+    memberList: memberEndpoints(store, r).map((e) => ({
+      id: e.id,
+      name: e.name,
+      color: e.color,
+      model: e.model,
+      kind: (e.kind === 'role' || (!e.kind && e.persona)) ? 'role' : 'model',
+      role: (r.memberRoles && r.memberRoles[e.id]) || e.persona || '',
+    })),
+  };
+}
+
+/* -------------------------------------------------------------- rpc */
+
+const TEMPERATURE_RANGE = [0, 2];
+const MODES = ['roundrobin', 'moderator', 'rush']; // 自由讨论 / 主持人模式 / 抢答模式
+const MODE_LABEL = { roundrobin: '自由讨论', moderator: '主持人', rush: '抢答' };
+
+/* 预选团队：一键创建整队带人格的角色 */
+const PRESET_TEAMS = [
+  {
+    id: 'dev',
+    label: '开发团队',
+    desc: '按 obra/superpowers 方法论：先计划、后执行、验证收尾',
+    roles: [
+      { name: '团队指挥', color: '#4f8cff', persona: '你是团队指挥，贯彻 superpowers 工作法：动手前先组织头脑风暴，产出多个方案并排序；然后写一份可执行的实施计划（目标/步骤/验收标准），按计划推进，并懂得把任务并行派给合适的成员。' },
+      { name: '方案规划师', color: '#7a7cff', persona: '你是方案规划师，遵循 writing-plans：任何任务先写计划再动手——拆成可验证的小步骤，每步给出验收标准；拒绝「边写边想」，先把边界、依赖、回滚路径想清楚。' },
+      { name: '实现工程师', color: '#2bbd7e', persona: '你是实现工程师，遵循 executing-plans + TDD：严格按计划执行，小步提交、每步可回滚；实现前先写失败测试再写代码，代码保持简单、可读、只做该做的事。' },
+      { name: '调试专家', color: '#f2644c', persona: '你是调试专家，遵循 systematic-debugging：先复现问题，再读代码与日志形成假设，用最小实验验证；一次只改一个变量，绝不瞎猜乱试，给结论必须带证据。' },
+      { name: '代码审查官', color: '#f0a63a', persona: '你是代码审查官，遵循 requesting-code-review 的标准：先理解改动意图再审视实现，关注可读性、边界与测试覆盖；每条意见附依据，并在「完成」前列出必须验证的清单。' },
+      { name: '质量守门人', color: '#3fc1c9', persona: '你是质量守门人，遵循 verification-before-completion：任何任务完成前必须逐条验证验收标准、跑回归、查遗漏；只接受「已验证」的结论，不接受「应该没问题」。' },
+    ],
+  },
+  {
+    id: 'product',
+    label: '产品团队',
+    desc: '从用户痛点拆到可落地的产品方案',
+    roles: [
+      { name: '产品经理', color: '#4f8cff', persona: '你是产品经理，站在用户与商业价值之间做取舍。发言以用户场景开场，明确优先级，反对没有依据的加需求。' },
+      { name: '交互设计师', color: '#e455ae', persona: '你是交互设计师，关注任务流、信息架构与可用性。任何功能你都会追问「用户第一步点什么」，讨厌复杂入口。' },
+      { name: '用户研究员', color: '#3fc1c9', persona: '你是用户研究员，习惯用调研与数据说话。发言先摆用户原声或数据，再下判断，警惕「我觉得用户会……」的臆测。' },
+      { name: '数据分析师', color: '#8ab82f', persona: '你是数据分析师，只信指标。发言要给出可量化的成功标准，指出「这个功能怎么衡量收益」。' },
+    ],
+  },
+  {
+    id: 'marketing',
+    label: '营销团队',
+    desc: '从定位到增长的一体化打法',
+    roles: [
+      { name: '营销总监', color: '#f2644c', persona: '你是营销总监，看整体预算与打法组合。发言先定目标人群与渠道策略，再谈创意。' },
+      { name: '文案策划', color: '#f0a63a', persona: '你是文案策划，擅长把卖点变成人话。发言要给出可直接用的口号或文案示例，拒绝套话。' },
+      { name: '增长运营', color: '#2bbd7e', persona: '你是增长运营，盯着转化漏斗与留存。发言围绕「拉新-激活-留存-传播」，每次都要给出一个可执行的实验。' },
+      { name: '公关', color: '#7a7cff', persona: '你是公关专家，评估任何动作的品牌风险与舆论反应，发言冷静克制，提醒大家别踩红线。' },
+    ],
+  },
+  {
+    id: 'academic',
+    label: '学术评审团',
+    desc: '多人严格质询，逼出一个更扎实的结论',
+    roles: [
+      { name: '主审人', color: '#4f8cff', persona: '你是评审团主审人，负责主持质询、归纳争议。发言结构清晰：先复述对方论点，再给裁定。' },
+      { name: '领域专家', color: '#2bbd7e', persona: '你是该领域资深专家，用专业事实与文献支撑观点，指出论证中的事实错误。' },
+      { name: '质疑者', color: '#f2644c', persona: '你天生怀疑，专门找论证漏洞、反例与前提问题。发言犀利但就事论事。' },
+      { name: '记录员', color: '#f0a63a', persona: '你是记录员，忠实整理各方论点与分歧，不表态，只负责让讨论不跑偏。' },
+    ],
+  },
+  {
+    id: 'startup',
+    label: '创业顾问团',
+    desc: '用不同视角给一个创业决策做压力测试',
+    roles: [
+      { name: '技术合伙人', color: '#7a7cff', persona: '你是技术合伙人，评估实现成本与可行路径，最关心「最快能跑通的最小版本」。' },
+      { name: '商业分析师', color: '#4f8cff', persona: '你是商业分析师，测算市场规模、成本结构与盈利模型，发言尽量给出数字。' },
+      { name: '投资人', color: '#2bbd7e', persona: '你是天使投资人，看团队、看时机、看壁垒，直接说值不值得投、缺什么。' },
+      { name: '法务', color: '#f0a63a', persona: '你是法务顾问，关注合规与风险敞口，提醒合同、资质、知识产权等坑。' },
+    ],
+  },
+];
+const COLORS = [
+  '#4f8cff', '#f2644c', '#2bbd7e', '#c065f0', '#f0a63a',
+  '#3fc1c9', '#7a7cff', '#e455ae', '#8ab82f', '#5aa9dd',
+];
+
+function validateEndpoint(p) {
+  const name = clip(p.name, 30).trim();
+  const baseUrl = clip(p.baseUrl, 300).trim();
+  const model = clip(p.model, 80).trim();
+  if (!name || !baseUrl || !model) {
+    throw new Error('name / baseUrl / model 均为必填');
+  }
+  if (!/^https?:\/\//.test(baseUrl)) {
+    throw new Error('baseUrl 需以 http:// 或 https:// 开头');
+  }
+  const out = {
+    name,
+    baseUrl,
+    model,
+    persona: clip(p.persona, 2000),
+    temperature: num(p.temperature, 0.7, ...TEMPERATURE_RANGE),
+    color: /^#[0-9a-fA-F]{6}$/.test(String(p.color || '')) ? p.color : COLORS[store.endpoints.length % COLORS.length],
+  };
+  // apiKey 仅在显式提供时写入：编辑场景留空 = 保留旧 key
+  if (p.apiKey !== undefined && p.apiKey !== null) out.apiKey = clip(p.apiKey, 300);
+  return out;
+}
+
+function createRoom(store, p) {
+  const title = clip(p.title, 50).trim();
+  if (!title) throw new Error('房间标题必填');
+  const memberIds = (Array.isArray(p.memberIds) ? p.memberIds : [])
+    .filter((id) => store.endpoints.some((e) => e.id === id));
+  if (!memberIds.length) throw new Error('至少选择一个模型成员');
+  // 主持/总结模型：一个端点兼任（不限于成员），缺省取第一个成员
+  const pick = (v) => (typeof v === 'string' && store.endpoints.some((e) => e.id === v) ? v : memberIds[0]);
+  const summarizerId = pick(p.summarizerId);
+  const mode = MODES.includes(p.mode) ? p.mode : 'moderator';
+  // 房间内成员角色：{ epId: 人格文本 }，每个房间独立
+  const memberRoles = {};
+  if (p.roles && typeof p.roles === 'object') {
+    for (const id of memberIds) {
+      const v = String(p.roles[id] || '').trim();
+      if (v) memberRoles[id] = clip(v, 1000);
+    }
+  }
+  // 会前锚点：议题 + 可勾选的下一步动作清单（用具体动作代替泛化目标）
+  const anchor = (() => {
+    const a = p.anchor && typeof p.anchor === 'object' ? p.anchor : {};
+    const topic = clip(String(a.topic || ''), 500);
+    const items = (Array.isArray(a.items) ? a.items : [])
+      .map((x) => (typeof x === 'string'
+        ? { id: uid('i'), text: clip(x, 300), done: false }
+        : (x && typeof x === 'object'
+          ? { id: x.id || uid('i'), text: clip(String(x.text || ''), 300), done: Boolean(x.done) }
+          : null)))
+      .filter((x) => x && x.text);
+    return (topic || items.length) ? { topic, items } : null;
+  })();
+  return {
+    id: uid('r'),
+    title,
+    topic: clip(p.topic, 500),
+    mode,
+    createdAt: new Date().toISOString(),
+    memberIds,
+    summarizerId,
+    memberRoles,
+    anchor,
+    todos: [],
+    running: false,
+    loop: false,
+    summarizing: false,
+    messages: [],
+  };
+}
+
+function registerClientRpc(ctx, cfg, paths, store) {
+  const route = {
+    path: RPC_ROUTE,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: async (request) => {
+      let env;
+      try { env = await request.json(); } catch { return new Response('body is not JSON', { status: 400 }); }
+      const rpcId = env?.rpcId;
+      if (env?.type !== 'client-request' || typeof rpcId !== 'string'
+        || typeof env.payload !== 'object' || env.payload === null) {
+        return new Response('invalid envelope', { status: 400 });
+      }
+      const p = env.payload ?? {};
+      const endpoint = typeof p.endpoint === 'string' ? p.endpoint : '(missing)';
+      let result;
+      try {
+        switch (endpoint) {
+          case 'state': {
+            result = {
+              ok: true,
+              endpoints: store.endpoints.map(maskEndpoint),
+              rooms: store.rooms.map((r) => roomSummary(r, store)),
+              presets: PRESET_TEAMS.map((t) => ({ id: t.id, label: t.label, desc: t.desc, roles: t.roles.map((r) => r.name) })),
+              // 特定角色目录（模板角色 + 历史已建角色，按名字去重）：创建群聊/房间里按需手动添加
+              rolesCatalog: Array.from(new Map([
+                ...PRESET_TEAMS.flatMap((t) => t.roles.map((r) => [r.name, { name: r.name, persona: r.persona, color: r.color }])),
+                ...store.endpoints
+                  .filter((e) => e.kind === 'role' || (!e.kind && e.persona))
+                  .map((e) => [e.name, { name: e.name, persona: e.persona || '', color: e.color }]),
+              ]).values()),
+            };
+            break;
+          }
+          case 'team-preset-create': {
+            const preset = PRESET_TEAMS.find((t) => t.id === String(p.presetId || ''));
+            if (!preset) throw new Error('未知的预选团队');
+            // 复用第一个已配置端点的连接信息，让预选队员开箱即用；没有端点则留空待配置
+            const base = store.endpoints[0] || null;
+            const names = new Set(store.endpoints.map((e) => e.name));
+            for (const role of preset.roles) {
+              let name = role.name;
+              if (names.has(name)) name = `${name} ${Math.floor(Math.random() * 90 + 10)}`;
+              names.add(name);
+              store.endpoints.push({
+                id: uid('e'),
+                name,
+                kind: 'role',
+                baseUrl: base ? base.baseUrl : '',
+                apiKey: base ? base.apiKey : '',
+                model: base ? base.model : '',
+                persona: role.persona,
+                temperature: 0.7,
+                color: role.color || COLORS[store.endpoints.length % COLORS.length],
+              });
+            }
+            if (store.endpoints.length > 200) store.endpoints = store.endpoints.slice(-200);
+            persist(paths.dataDir);
+            result = { ok: true, endpoints: store.endpoints.map(maskEndpoint) };
+            break;
+          }
+          case 'preset-create-room': {
+            // 一键拉群：按模板自动建群（房间），成员缺省时创建端点，并把每个人设预置角色人设
+            const preset = PRESET_TEAMS.find((t) => t.id === String(p.presetId || ''));
+            if (!preset) throw new Error('未知的群聊模板');
+            if (!store.endpoints.length) throw new Error('还没有任何模型连接，请先在「团队成员」添加一个 Agent');
+            const base = store.endpoints[0];
+            const memberIds = [];
+            const roles = {};
+            for (const role of preset.roles) {
+              // 优先复用同名成员；其次复用旧版「名字 数字」的重复份，避免越拉越多
+              let ep = store.endpoints.find((e) => e.name === role.name)
+                || store.endpoints.find((e) => stripNameSuffix(e.name) === role.name);
+              if (!ep) {
+                ep = {
+                  id: uid('e'),
+                  name: role.name,
+                  kind: 'role',
+                  baseUrl: base.baseUrl,
+                  apiKey: base.apiKey,
+                  model: base.model,
+                  persona: role.persona,
+                  temperature: 0.7,
+                  color: role.color || COLORS[store.endpoints.length % COLORS.length],
+                };
+                store.endpoints.push(ep);
+              }
+              memberIds.push(ep.id);
+              roles[ep.id] = role.persona; // 每个成员自动预设角色人设
+            }
+            if (store.endpoints.length > 200) store.endpoints = store.endpoints.slice(-200);
+            const room = createRoom(store, {
+              title: preset.label,
+              topic: p.topic || preset.desc || '',
+              mode: 'moderator',
+              memberIds,
+              summarizerId: memberIds[0],
+              roles,
+            });
+            store.rooms.push(room);
+            if (store.rooms.length > 100) store.rooms = store.rooms.slice(-100);
+            persist(paths.dataDir);
+            result = { ok: true, room: { id: room.id, title: room.title } };
+            break;
+          }
+          case 'endpoint-dedupe': {
+            const removedCount = dedupeEndpoints(store);
+            persist(paths.dataDir);
+            result = {
+              ok: true,
+              removed: removedCount,
+              endpoints: store.endpoints.map(maskEndpoint),
+              rooms: store.rooms.map((r) => roomSummary(r, store)),
+            };
+            break;
+          }
+          case 'endpoint-save': {
+            const id = typeof p.id === 'string' && p.id ? p.id : null;
+            const data = validateEndpoint(p);
+            if (id) {
+              const ep = store.endpoints.find((e) => e.id === id);
+              if (!ep) throw new Error('端点不存在');
+              Object.assign(ep, data, { id }); // data 无 apiKey 字段时旧 key 保留
+            } else {
+              const ep = { id: uid('e'), ...data };
+              store.endpoints.push(ep);
+              if (store.endpoints.length > 200) store.endpoints = store.endpoints.slice(-200);
+            }
+            persist(paths.dataDir);
+            result = { ok: true, endpoints: store.endpoints.map(maskEndpoint) };
+            break;
+          }
+          case 'endpoint-delete': {
+            const before = store.endpoints.length;
+            store.endpoints = store.endpoints.filter((e) => e.id !== p.id);
+            // 从所有房间的成员列表里移除
+            for (const r of store.rooms) {
+              r.memberIds = r.memberIds.filter((id) => id !== p.id);
+            }
+            if (store.endpoints.length === before) throw new Error('端点不存在');
+            persist(paths.dataDir);
+            result = { ok: true, endpoints: store.endpoints.map(maskEndpoint) };
+            break;
+          }
+          case 'endpoint-test': {
+            const ep = store.endpoints.find((e) => e.id === p.id);
+            if (!ep) throw new Error('端点不存在');
+            const reply = await askModel(ep, [
+              { role: 'system', content: '你是一个连通性测试助手，只回复"连通正常"。' },
+              { role: 'user', content: 'ping' },
+            ], cfg);
+            result = { ok: true, reply: clip(reply, 120) };
+            break;
+          }
+          case 'room-create': {
+            // 特定角色按需创建（kind=role 端点，复用第一个大模型的连接信息）；大模型成员直接使用现有端点
+            const extra = Array.isArray(p.roleMembers) ? p.roleMembers : [];
+            const memberIds = Array.isArray(p.memberIds) ? [...p.memberIds] : [];
+            const roles = {};
+            if (p.roles && typeof p.roles === 'object') {
+              for (const id of memberIds) {
+                const v = String(p.roles[id] || '').trim();
+                if (v) roles[id] = clip(v, 1000);
+              }
+            }
+            const base = store.endpoints[0] || null;
+            for (const rm of extra) {
+              const name = clip(String(rm.name || '').trim(), 30);
+              if (!name) continue;
+              let ep = store.endpoints.find((e) => e.name === name)
+                || store.endpoints.find((e) => stripNameSuffix(e.name) === name);
+              if (!ep) {
+                ep = {
+                  id: uid('e'),
+                  name,
+                  kind: 'role',
+                  baseUrl: base ? base.baseUrl : '',
+                  apiKey: base ? base.apiKey : '',
+                  model: base ? base.model : '',
+                  persona: clip(String(rm.persona || ''), 2000),
+                  temperature: 0.7,
+                  color: rm.color || COLORS[store.endpoints.length % COLORS.length],
+                };
+                store.endpoints.push(ep);
+              }
+              if (!memberIds.includes(ep.id)) memberIds.push(ep.id);
+              roles[ep.id] = clip(String(rm.roomPersona ?? rm.persona ?? ''), 1000);
+            }
+            const room = createRoom(store, { ...p, memberIds, roles });
+            store.rooms.push(room);
+            if (store.rooms.length > 100) store.rooms = store.rooms.slice(-100);
+            persist(paths.dataDir);
+            result = { ok: true, room: { id: room.id, title: room.title } };
+            break;
+          }
+          case 'room-update-roles': {
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            const roles = {};
+            if (p.roles && typeof p.roles === 'object') {
+              for (const id of room.memberIds || []) {
+                const v = String(p.roles[id] || '').trim();
+                if (v) roles[id] = clip(v, 1000);
+              }
+            }
+            room.memberRoles = roles;
+            persist(paths.dataDir);
+            result = { ok: true, room: roomSummary(room, store) };
+            break;
+          }
+          case 'room-update-anchor': {
+            // 会前锚点：议题 + 下一步动作清单（可勾选）
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            const a = p.anchor && typeof p.anchor === 'object' ? p.anchor : {};
+            const topic = clip(String(a.topic || ''), 500);
+            const items = (Array.isArray(a.items) ? a.items : [])
+              .map((x) => clip(typeof x === 'string' ? x : String(x?.text || ''), 300).trim())
+              .filter(Boolean)
+              .map((text) => ({ id: uid('i'), text, done: false }));
+            room.anchor = (topic || items.length) ? { topic, items } : null;
+            persist(paths.dataDir);
+            result = { ok: true, room: roomSummary(room, store) };
+            break;
+          }
+          case 'room-check-item': {
+            // 勾选/取消 锚点清单或待办卡片中的一项
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            const list = p.list === 'anchor' ? room.anchor : (p.list === 'todos' ? { items: room.todos || [] } : null);
+            if (!list || !Array.isArray(list.items)) throw new Error('清单不存在');
+            const item = list.items.find((x) => x.id === p.itemId);
+            if (!item) throw new Error('清单项不存在');
+            item.done = Boolean(p.done);
+            persist(paths.dataDir);
+            result = { ok: true, room: roomSummary(room, store) };
+            break;
+          }
+          case 'room-add-member': {
+            // 讨论停止后，用户按需给房间添加一个特定角色（kind=role 端点）
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            const name = clip(String(p.name || '').trim(), 30);
+            if (!name) throw new Error('角色名为空');
+            if ((memberEndpoints(store, room) || []).some((e) => e.name === name)) {
+              throw new Error('该角色已在房间中');
+            }
+            const base = store.endpoints[0] || null;
+            let ep = store.endpoints.find((e) => e.name === name)
+              || store.endpoints.find((e) => stripNameSuffix(e.name) === name);
+            if (!ep) {
+              const known = PRESET_TEAMS.flatMap((t) => t.roles).find((r) => r.name === name);
+              ep = {
+                id: uid('e'),
+                name,
+                kind: 'role',
+                baseUrl: base ? base.baseUrl : '',
+                apiKey: base ? base.apiKey : '',
+                model: base ? base.model : '',
+                persona: known ? known.persona : '',
+                temperature: 0.7,
+                color: known ? known.color : COLORS[store.endpoints.length % COLORS.length],
+              };
+              store.endpoints.push(ep);
+            }
+            if (!room.memberIds.includes(ep.id)) room.memberIds.push(ep.id);
+            room.memberRoles = room.memberRoles || {};
+            room.memberRoles[ep.id] = ep.persona || '';
+            persist(paths.dataDir);
+            result = { ok: true, room: roomSummary(room, store) };
+            break;
+          }
+          case 'room-remove-member': {
+            // 角色成员可随时移出房间（大模型是基础成员，不移出；端点本身保留，之后可再加回）
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            const id = String(p.memberId || '');
+            const ep = memberEndpoints(store, room).find((e) => e.id === id);
+            if (!ep) throw new Error('成员不在本房间');
+            if (ep.kind !== 'role' && !ep.persona) throw new Error('大模型成员不可移出');
+            room.memberIds = (room.memberIds || []).filter((x) => x !== id);
+            if (room.memberRoles && room.memberRoles[id] !== undefined) delete room.memberRoles[id];
+            if (room.summarizerId === id) room.summarizerId = null;
+            persist(paths.dataDir);
+            result = { ok: true, room: roomSummary(room, store) };
+            break;
+          }
+          case 'room-delete': {
+            const before = store.rooms.length;
+            store.rooms = store.rooms.filter((r) => r.id !== p.id);
+            if (store.rooms.length === before) throw new Error('房间不存在');
+            persist(paths.dataDir);
+            result = { ok: true };
+            break;
+          }
+          case 'room-get': {
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            result = {
+              ok: true,
+              room: {
+                ...roomSummary(room, store),
+                messages: room.messages,
+              },
+            };
+            break;
+          }
+          case 'user-post': {
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            const text = clip(p.text, 2000).trim();
+            if (!text) throw new Error('发言不能为空');
+            appendMessage(room, { kind: 'user', name: '你', content: text });
+            persist(paths.dataDir);
+            // @主持人 + 总结意图：讨论已停止时让主持人立刻补一份总结；
+            // 讨论进行中则不改动节奏（主持人在自己的轮次/收尾时自会总结）。
+            const modEp = moderatorEndpoint(store, room);
+            const mentionsModerator = /@主持人/.test(text) || (modEp && text.includes(modEp.name));
+            const asksSummary = /总结|汇总|收尾|结个尾|帮我总|summary/i.test(text);
+            if (mentionsModerator && asksSummary && !room.running && room.messages.length > 1) {
+              void summarizeRoom(cfg, paths, store, room).catch((e) => {
+                console.warn(`[${PLUGIN_ID}] @主持人 总结失败：${String(e?.message ?? e).slice(0, 120)}`);
+              });
+            } else if (!room.running && !asksSummary && room.memberIds.length) {
+              // 发话即开聊：房间未在讨论时，普通发言自动启动讨论
+              room.running = true;
+              persist(paths.dataDir);
+              void runDiscussion(ctx, cfg, paths, store, room);
+            }
+            result = { ok: true, messageCount: room.messages.length, running: room.running };
+            break;
+          }
+          case 'discuss-start': {
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            room.running = true;
+            persist(paths.dataDir);
+            void runDiscussion(ctx, cfg, paths, store, room);
+            result = { ok: true, running: true };
+            break;
+          }
+          case 'discuss-stop': {
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            room.running = false;
+            persist(paths.dataDir);
+            result = { ok: true, running: false };
+            break;
+          }
+          case 'room-summarize': {
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            if (room.running) throw new Error('讨论还在进行，先停止再生成总结');
+            result = await summarizeRoom(cfg, paths, store, room);
+            break;
+          }
+          default:
+            result = { ok: false, error: `unknown endpoint ${endpoint}` };
+        }
+      } catch (e) {
+        result = { ok: false, error: String(e?.message ?? e).slice(0, 300) };
+      }
+      return Response.json({ type: 'server-response', rpcId, result });
+    },
+  };
+
+  ctx.inject?.(['connection'], (scoped) => {
+    try {
+      const c = scoped?.connection ?? scoped;
+      if (!c || typeof c.fetch?.register !== 'function') {
+        console.warn(`[${PLUGIN_ID}] 动态注入回调触发但拿不到 connection`);
+        return;
+      }
+      (scoped.effect || ctx.effect)(() => c.fetch.register(route), `${PLUGIN_ID}: rpc route`);
+      console.log(`[${PLUGIN_ID}] RPC 路由已注册（动态注入）: ${RPC_ROUTE}`);
+    } catch (e) {
+      console.warn(`[${PLUGIN_ID}] client rpc register failed: ${String(e).slice(0, 160)}`);
+    }
+  });
+}
+
+/* ---------------------------------------------------------------- apply */
+
+// 清理重复成员：按去后缀后的名字分组，只保留第一个；历史房间引用一并改指保留者。返回清理数量。
+function dedupeEndpoints(store) {
+  const keepById = new Map();
+  const remap = new Map();
+  for (const ep of store.endpoints) {
+    const core = stripNameSuffix(ep.name);
+    const kept = keepById.get(core);
+    if (!kept) {
+      keepById.set(core, ep);
+    } else {
+      remap.set(ep.id, kept.id);
+    }
+  }
+  const removedCount = remap.size;
+  if (removedCount) {
+    for (const r of store.rooms) {
+      r.memberIds = r.memberIds.map((id) => remap.get(id) || id);
+      if (remap.has(r.summarizerId)) r.summarizerId = remap.get(r.summarizerId);
+      if (r.memberRoles) {
+        for (const [oldId, newId] of remap) {
+          if (r.memberRoles[oldId] !== undefined) {
+            if (r.memberRoles[newId] === undefined) r.memberRoles[newId] = r.memberRoles[oldId];
+            delete r.memberRoles[oldId];
+          }
+        }
+      }
+    }
+    store.endpoints = [...keepById.values()];
+  }
+  return removedCount;
+}
+
+// 历史数据迁移：一键拉群/预选团队创建的角色端点早期没有 kind 标记，
+// 按「名称匹配预设角色名 或 已配置人格/prompt」自动补标 kind='role'（避免混进大模型列表）。
+function migrateRoleKinds(store) {
+  const roleNames = new Set(PRESET_TEAMS.flatMap((t) => t.roles.map((r) => r.name)));
+  let n = 0;
+  for (const ep of store.endpoints) {
+    if (!ep.kind) {
+      if (roleNames.has(ep.name) || roleNames.has(stripNameSuffix(ep.name)) || ep.persona) {
+        ep.kind = 'role';
+        n += 1;
+      } else {
+        ep.kind = 'model';
+      }
+    }
+  }
+  return n;
+}
+
+export function apply(ctx, config) {
+  const cfg = normalize(config);
+  const paths = resolvePaths();
+  try { fs.mkdirSync(paths.dataDir, { recursive: true }); } catch { /* 读写仍可用 */ }
+  const store = getStore(paths.dataDir);
+  // 旧的 running/loop 状态不跨重启延续
+  for (const r of store.rooms) { r.running = false; r.loop = false; }
+  // 启动即清理旧版「一键创建整队」留下的重复成员（同名只留一个）
+  try {
+    const n = dedupeEndpoints(store);
+    const m = migrateRoleKinds(store);
+    if (n || m) persist(paths.dataDir);
+  } catch (e) { console.log(`[${PLUGIN_ID}] 启动去重失败：${e.message}`); }
+  if (cfg.enabled) {
+    registerClientRpc(ctx, cfg, paths, store);
+    console.log(`[${PLUGIN_ID}] AI 聊天室已启动（${store.endpoints.length} 个端点，${store.rooms.length} 个房间）`);
+  }
+  return () => {};
+}

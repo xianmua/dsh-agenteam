@@ -315,7 +315,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.50'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.52'),
               ),
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, '多 AI 成员组队 · 围绕问题讨论 · 自动产出结论'),
             ),
@@ -796,6 +796,18 @@ window.__ModuleLoader__.load({
         ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary)' } }, '● 讨论进行中')
         : h('span', { style: muted }, '● 已暂停');
 
+      // 定长滚动状态卡：运行态/轮次/模式/消息/锚点与待办完成度（随 1s 轮询滚动更新）
+      const anchorItems = (room.anchor && room.anchor.items) || [];
+      const anchorDone = anchorItems.filter((x) => x.done).length;
+      const todoItems = room.todos || [];
+      const todoDone = todoItems.filter((x) => x.done).length;
+      const pct = (d, t) => (t ? Math.round((d / t) * 100) : 0);
+      const bar = (color) => ({
+        display: 'inline-block', width: 46, height: 4, borderRadius: 2, verticalAlign: 'middle',
+        background: 'var(--dsw-alias-border-l2)', overflow: 'hidden',
+      });
+      const fill = (color, w) => ({ display: 'block', height: '100%', width: `${w}%`, borderRadius: 2, background: color });
+
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 1180, width: '100%', margin: '0 auto', padding: '12px 16px 20px', flex: 1, minHeight: 0, height: 'calc(100vh - var(--dsh-frame-top-clearance, 0px))', maxHeight: 'calc(100vh - var(--dsh-frame-top-clearance, 0px))', boxSizing: 'border-box', overflowY: 'auto' } },
         h('div', { style: card },
           h('div', { style: rowStyle, margin: 0 },
@@ -819,6 +831,26 @@ window.__ModuleLoader__.load({
             }, showRoles ? '收起角色 ✕' : '⚙ 成员角色'),
             err ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, err) : null,
           ),
+        ),
+        h('div', { style: { ...card, flexDirection: 'row', alignItems: 'center', gap: 10, padding: '7px 12px', flexWrap: 'wrap' } },
+          h('span', { style: { fontWeight: 700, fontSize: 12 } }, '📊 讨论状态'),
+          room.running
+            ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 12 } }, '● 进行中')
+            : h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontSize: 12 } }, '● 已暂停'),
+          room.round ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `第 ${room.round} 轮`) : null,
+          h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `${room.modeLabel || '主持人'}模式`),
+          room.moderator ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `主持：${room.moderator}`) : null,
+          h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `消息 ${room.messageCount}`),
+          anchorItems.length
+            ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
+                '锚点', h('span', { style: bar() }, h('span', { style: fill('var(--dsw-alias-state-warn-primary)', pct(anchorDone, anchorItems.length)) })), `${anchorDone}/${anchorItems.length}`,
+              )
+            : null,
+          todoItems.length
+            ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
+                '待办', h('span', { style: bar() }, h('span', { style: fill('var(--dsw-alias-state-success-primary)', pct(todoDone, todoItems.length)) })), `${todoDone}/${todoItems.length}`,
+              )
+            : null,
         ),
         (!(room.anchor && (room.anchor.topic || (room.anchor.items || []).length)) && !anchorEdit)
           ? h('button', { style: btnStyle, onClick: openAnchorEdit }, '📍 设置锚点')

@@ -159,6 +159,8 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
   room.loop = true;
   let endedByKeyword = false;
   let round = 0;
+  room.round = 0;
+  persist(paths.dataDir);
   while (room.running) {
     const members = memberEndpoints(store, room);
     if (!members.length) {
@@ -167,6 +169,8 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
       break;
     }
     round += 1;
+    room.round = round;
+    persist(paths.dataDir);
     if (room.mode === 'rush') {
       // 抢答模式：主持人出题 → 全体并行抢答 → 先答到者发言
       try {
@@ -418,6 +422,7 @@ function roomSummary(r, store) {
     modeLabel: MODE_LABEL[mode],
     running: Boolean(r.running),
     summarizing: Boolean(r.summarizing),
+    round: r.round || 0,
     members,
     summarizer: summarizer ? summarizer.name : null,
     moderator: summarizer ? summarizer.name : null, // 主持与总结同一个模型

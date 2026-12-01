@@ -1,6 +1,6 @@
 {
   "name": "dsh-agenteam",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "description": "Agenteam — 多 AI 成员组队讨论：可独立配置人格 Prompt 的 Agent 团队、房间讨论、会前锚点清单、讨论后自动产出结构化结论与待办卡片。",
   "type": "module",
   "exports": {

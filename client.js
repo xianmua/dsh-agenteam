@@ -316,7 +316,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.54'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.55'),
               ),
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, '多 AI 成员组队 · 围绕问题讨论 · 自动产出结论'),
             ),
@@ -682,6 +682,14 @@ window.__ModuleLoader__.load({
       const atBottomRef = React.useRef(true);
       const restoreDoneRef = React.useRef(false);
       const scrollTimerRef = React.useRef(null);
+      // 多行输入框：随内容自动增高，Enter 发送 / Shift+Enter 换行
+      const inputRef = React.useRef(null);
+      const growInput = () => {
+        const el = inputRef.current;
+        if (!el) return;
+        el.style.height = 'auto';
+        el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+      };
       const scrollKey = `agenteam:scroll:${roomId}`;
       const readScroll = () => { try { return JSON.parse(localStorage.getItem(scrollKey) || 'null'); } catch { return null; } };
       const onMsgScroll = () => {
@@ -798,6 +806,8 @@ window.__ModuleLoader__.load({
         const t = text.trim();
         if (!t) return;
         setText('');
+        const el = inputRef.current;
+        if (el) el.style.height = '';
         await act('user-post', { text: t });
       };
 
@@ -1019,12 +1029,14 @@ window.__ModuleLoader__.load({
             : h('span', { style: muted }, '还没有消息。在下面输入一句话即可自动开始讨论，或点「▶ 开始讨论」。'),
         ),
         h('div', { style: { ...card, flexDirection: 'row', alignItems: 'center', gap: 8, padding: '6px 12px' } },
-          h('input', {
-            style: inputStyle,
+          h('textarea', {
+            ref: inputRef,
+            style: { ...inputStyle, minHeight: 38, maxHeight: 132, resize: 'none', overflowY: 'auto', lineHeight: '20px' },
             value: text,
-            placeholder: '输入第一句话即可开始讨论；讨论中可插话 / @主持人…',
+            placeholder: '输入第一句话即可开始讨论；讨论中可插话 / @主持人…（Enter 发送，Shift+Enter 换行）',
             onKeyDown: (e) => { if (e.key === 'Enter' && !e.nativeEvent.shiftKey) { e.preventDefault(); post(); } },
-            onChange: (e) => setText(e.target.value),
+            onInput: growInput,
+            onChange: (e) => { setText(e.target.value); growInput(); },
           }),
           h('button', { style: primaryBtn, onClick: post }, '发言'),
         ),

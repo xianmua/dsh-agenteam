@@ -139,7 +139,7 @@ window.__ModuleLoader__.load({
       const [msg, setMsg] = React.useState('');
       const [showCreate, setShowCreate] = React.useState(false);
       const [showMembers, setShowMembers] = React.useState(false);
-      const [roomDraft, setRoomDraft] = React.useState({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], anchorTopic: '', anchorItems: '' });
+      const [roomDraft, setRoomDraft] = React.useState({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], anchorTopic: '', anchorItems: '', maxRounds: 50 });
       const [rolePickerOpen, setRolePickerOpen] = React.useState(false);
       const [roomMsg, setRoomMsg] = React.useState('');
       const [presetMsg, setPresetMsg] = React.useState('');
@@ -257,7 +257,7 @@ window.__ModuleLoader__.load({
       const isRoleOn = (name) => roomDraft.extraRoles.some((x) => x.name === name);
       // 打开创建弹窗：成员一个都不预选（默认不选上），由用户自己勾选大模型、按需添加角色
       const openCreate = () => {
-        setRoomDraft({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], anchorTopic: '', anchorItems: '' });
+        setRoomDraft({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], anchorTopic: '', anchorItems: '', maxRounds: 50 });
         setRoomMsg('');
         setShowCreate(true);
       };
@@ -275,8 +275,9 @@ window.__ModuleLoader__.load({
             title: roomDraft.title.trim(), topic: roomDraft.topic, mode: roomDraft.mode,
             memberIds: roomDraft.memberIds, roles, roleMembers, summarizerId: roomDraft.summarizerId,
             anchor: { topic: roomDraft.anchorTopic.trim(), items: anchorItems },
+            maxRounds: roomDraft.maxRounds,
           });
-          setRoomDraft({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], anchorTopic: '', anchorItems: '' });
+          setRoomDraft({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], anchorTopic: '', anchorItems: '', maxRounds: 50 });
           setShowCreate(false);
           onOpen(r.room.id);
         } catch (e) { setRoomMsg(`创建失败：${String(e).slice(0, 80)}`); }
@@ -315,7 +316,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.52'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.53'),
               ),
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, '多 AI 成员组队 · 围绕问题讨论 · 自动产出结论'),
             ),
@@ -624,6 +625,18 @@ window.__ModuleLoader__.load({
                         : '按顺序轮流发言，无主持人介入；停止后手动出总结。'),
                 ),
               ),
+              h(Field, { label: '最多讨论轮数', wide: true },
+                h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+                  h('select', {
+                    style: { ...inputStyle, maxWidth: 320, flex: 'none' },
+                    value: roomDraft.maxRounds,
+                    onChange: (e) => setRoomDraft({ ...roomDraft, maxRounds: Number(e.target.value) }),
+                  },
+                  [10, 20, 30, 50, 100, 200].map((n) => h('option', { key: n, value: n }, `${n} 轮`)),
+                  ),
+                  h('span', { style: muted }, '到达上限自动收尾并出总结，防止无限讨论与上下文膨胀。'),
+                ),
+              ),
               h(Field, { label: '主持 / 总结', wide: true },
                 roomDraft.memberIds.length
                   ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
@@ -837,7 +850,7 @@ window.__ModuleLoader__.load({
           room.running
             ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 12 } }, '● 进行中')
             : h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontSize: 12 } }, '● 已暂停'),
-          room.round ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `第 ${room.round} 轮`) : null,
+          room.round ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `第 ${room.round}/${room.maxRounds || 50} 轮`) : null,
           h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `${room.modeLabel || '主持人'}模式`),
           room.moderator ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `主持：${room.moderator}`) : null,
           h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `消息 ${room.messageCount}`),

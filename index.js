@@ -50,7 +50,7 @@ function normalize(raw) {
     summarizeMaxMessages: num(c.summarizeMaxMessages, 120, 10, 400), // 总结时最多参考的消息条数
     moderatorEveryRounds: num(c.moderatorEveryRounds, 2, 1, 6),      // 每 N 轮主持人介入一次（0=关闭）
     moderatorMaxMessages: num(c.moderatorMaxMessages, 40, 10, 200),  // 主持人参考的最近消息条数
-    maxRounds: num(c.maxRounds, 10, 1, 200),                          // 最多讨论轮数，到点自动收尾（0=不限）
+    maxRounds: num(c.maxRounds, 50, 1, 200),                          // 最多讨论轮数，到点自动收尾（0=不限；房间级设置优先）
   };
 }
 
@@ -220,9 +220,10 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
         }
       }
     }
-    // 轮次上限：到点自动收尾（视为自然收尾，触发自动总结），防止无限讨论。
-    if (room.running && cfg.maxRounds > 0 && round >= cfg.maxRounds) {
-      appendMessage(room, { kind: 'system', name: '系统', content: `已达轮次上限（${cfg.maxRounds} 轮），讨论自动收尾。` });
+    // 轮次上限：到点自动收尾（视为自然收尾，触发自动总结），防止无限讨论。优先用房间级设置，缺省回落全局配置。
+    const cap = room.maxRounds || cfg.maxRounds;
+    if (room.running && cap > 0 && round >= cap) {
+      appendMessage(room, { kind: 'system', name: '系统', content: `已达轮次上限（${cap} 轮），讨论自动收尾。` });
       room.running = false;
       endedByKeyword = true;
     }
@@ -423,6 +424,7 @@ function roomSummary(r, store) {
     running: Boolean(r.running),
     summarizing: Boolean(r.summarizing),
     round: r.round || 0,
+    maxRounds: r.maxRounds || 50,
     members,
     summarizer: summarizer ? summarizer.name : null,
     moderator: summarizer ? summarizer.name : null, // 主持与总结同一个模型
@@ -574,6 +576,7 @@ function createRoom(store, p) {
     title,
     topic: clip(p.topic, 500),
     mode,
+    maxRounds: Math.max(1, Math.min(200, Math.round(num(p.maxRounds, 50)))), // 每个房间独立的轮次上限，默认 50
     createdAt: new Date().toISOString(),
     memberIds,
     summarizerId,

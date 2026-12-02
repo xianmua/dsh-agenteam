@@ -316,7 +316,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.63'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.64'),
               ),
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, '多 AI 成员组队 · 围绕问题讨论 · 自动产出结论'),
             ),
@@ -924,9 +924,6 @@ window.__ModuleLoader__.load({
               disabled: !!busy,
               onClick: clearContext,
             }, busy === 'room-clear-context' ? '清空中…' : '🧹 清空'),
-            room.codeToolOn
-              ? h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-state-error-primary)' } }, '⚠️ 命令执行已开启（完全权限）')
-              : null,
             err ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, err) : null,
           ),
           /* 按钮操作块：锚点 / 待办 面板开关 */

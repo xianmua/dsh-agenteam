@@ -51,7 +51,8 @@ function normalize(raw) {
     summarizeMaxMessages: num(c.summarizeMaxMessages, 120, 10, 400), // 总结时最多参考的消息条数
     moderatorEveryRounds: num(c.moderatorEveryRounds, 2, 1, 6),      // 每 N 轮主持人介入一次（0=关闭）
     moderatorMaxMessages: num(c.moderatorMaxMessages, 40, 10, 200),  // 主持人参考的最近消息条数
-    maxRounds: num(c.maxRounds, 50, 1, 200),                          // 最多讨论轮数，到点自动收尾（0=不限；房间级设置优先）
+    maxRounds: num(c.maxRounds, 50, 1, 100),                          // 最多讨论轮数，到点自动收尾（0=不限；房间级设置优先）
+    compressEveryRounds: num(c.compressEveryRounds, 25, 5, 100),      // 每 N 轮自动压缩一次上下文（减轻上下文负担）
     todoRetentionDays: num(c.todoRetentionDays, 30, 1, 3650),         // 已勾选待办的保留天数，超期自动清理（默认 30 天）
     // 危险开关：默认关闭。开启后成员回复里的 ```shell 代码块会被本机 shell 直接执行（完全权限）。
     enableCodeTool: Boolean(c.enableCodeTool),
@@ -131,7 +132,7 @@ async function askModel(ep, messages, cfg, signal) {
 function runCmd(cmd, timeoutMs) {
   return new Promise((resolve) => {
     try {
-      exec(cmd, { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+      exec(cmd, { timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
         const out = String(stdout || '');
         const errOut = String(stderr || '');
         const extra = err ? `\n⚠️ 失败（${err.code ?? 'error'}）${err.signal ? ' · ' + err.signal : ''}` : '';
@@ -160,6 +161,36 @@ async function runCodeFences(room, content, cfg, paths, store) {
       persist(paths.dataDir);
     }
   }
+}
+
+/* 上下文压缩：把较早的消息折叠成一份纪要（优先用总结者模型生成，失败则朴素归档），
+ * 只保留最近 KEEP_N 条原始消息 + 一条【压缩】系统消息。自动（每 N 轮）与手动按钮共用。 */
+const COMPRESS_KEEP = 16; // 压缩后保留的原始消息条数
+
+async function compressRoom(room, cfg, paths, store) {
+  const msgs = room.messages || [];
+  if (msgs.length <= COMPRESS_KEEP + 2) return; // 消息太少无需压缩
+  const keep = msgs.slice(-COMPRESS_KEEP);
+  const older = msgs.slice(0, -COMPRESS_KEEP);
+  const bound = room.round || 0;
+  let recap = '';
+  try {
+    const sumEp = (store.endpoints || []).find((e) => e.id === (room.summarizer || room.moderator));
+    if (sumEp) {
+      const sys = '你是讨论纪要员。请把下面的讨论压缩为 120 字以内的中文纪要，只保留：已确认的结论、已定决策、关键分歧点。不要客套，不要复述对话。';
+      const hist = older.map((m) => `[${m.name || m.kind}]: ${m.content}`).join('\n');
+      const t = await askModel(sumEp, [{ role: 'system', content: sys }, { role: 'user', content: clip(hist, 12000) }], cfg);
+      if (t && t.trim()) recap = t.trim().slice(0, 400);
+    }
+  } catch { recap = ''; }
+  room.messages = keep;
+  appendMessage(room, {
+    kind: 'system', name: '压缩',
+    content: recap
+      ? `🧵 上下文已压缩（第 1~${bound || '?'} 轮纪要）：${recap}`
+      : `🧵 上下文已压缩：前 ${bound || '?'} 轮 ${older.length} 条消息已归档，仅保留最近 ${COMPRESS_KEEP} 条。`,
+  });
+  persist(paths.dataDir);
 }
 
 /* -------------------------------------------------------- discussion */
@@ -271,6 +302,15 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
         } catch (e) {
           console.warn(`[${PLUGIN_ID}] 主持人调用失败：${String(e?.message ?? e).slice(0, 120)}`);
         }
+      }
+    }
+    // 上下文自动压缩：每 compressEvery 轮压缩一次历史，减轻上下文负担
+    const compEvery = room.compressEvery || cfg.compressEveryRounds;
+    if (room.running && compEvery > 0 && round % compEvery === 0) {
+      try {
+        await compressRoom(room, cfg, paths, store);
+      } catch (e) {
+        console.warn(`[${PLUGIN_ID}] 上下文压缩失败：${String(e?.message ?? e).slice(0, 120)}`);
       }
     }
     // 轮次上限：到点自动收尾（视为自然收尾，触发自动总结），防止无限讨论。优先用房间级设置，缺省回落全局配置。
@@ -479,6 +519,7 @@ function roomSummary(r, store) {
     summarizing: Boolean(r.summarizing),
     round: r.round || 0,
     maxRounds: r.maxRounds || 50,
+    compressEvery: r.compressEvery || 25,
     codeToolOn: Boolean(r.codeToolOn ?? store?.codeToolOn),
     members,
     summarizer: summarizer ? summarizer.name : null,
@@ -631,7 +672,8 @@ function createRoom(store, p) {
     title,
     topic: clip(p.topic, 500),
     mode,
-    maxRounds: Math.max(1, Math.min(200, Math.round(num(p.maxRounds, 50)))), // 每个房间独立的轮次上限，默认 50
+    maxRounds: Math.max(1, Math.min(100, Math.round(num(p.maxRounds, 50)))), // 每个房间独立的轮次上限，最高 100
+    compressEvery: Math.max(1, Math.min(100, Math.round(num(p.compressEvery, 25)))), // 每 N 轮自动压缩上下文，默认 25
     createdAt: new Date().toISOString(),
     memberIds,
     summarizerId,
@@ -694,6 +736,25 @@ function registerClientRpc(ctx, cfg, paths, store) {
             room.codeToolOn = Boolean(p.on);
             persist(paths.dataDir);
             result = { ok: true, codeToolOn: room.codeToolOn };
+            break;
+          }
+          case 'room-clear-context': {
+            // 手动清空上下文：清掉全部消息，只留一条系统说明（减少上下文负担）
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            const count = (room.messages || []).length;
+            room.messages = [];
+            appendMessage(room, { kind: 'system', name: '🧹', content: `上下文已清空（原 ${count} 条消息归档）。` });
+            persist(paths.dataDir);
+            result = { ok: true, cleared: count };
+            break;
+          }
+          case 'room-compress-now': {
+            // 手动压缩上下文
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            await compressRoom(room, cfg, paths, store);
+            result = { ok: true };
             break;
           }
           case 'team-preset-create': {

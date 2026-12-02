@@ -316,7 +316,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.60'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.61'),
               ),
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, '多 AI 成员组队 · 围绕问题讨论 · 自动产出结论'),
             ),
@@ -632,7 +632,7 @@ window.__ModuleLoader__.load({
                     value: roomDraft.maxRounds,
                     onChange: (e) => setRoomDraft({ ...roomDraft, maxRounds: Number(e.target.value) }),
                   },
-                  [10, 20, 30, 50, 100, 200].map((n) => h('option', { key: n, value: n }, `${n} 轮`)),
+                  [10, 20, 30, 50, 75, 100].map((n) => h('option', { key: n, value: n }, `${n} 轮`)),
                   ),
                   h('span', { style: muted }, '到达上限自动收尾并出总结，防止无限讨论与上下文膨胀。'),
                 ),
@@ -787,6 +787,28 @@ window.__ModuleLoader__.load({
           setRoom((prev) => ({ ...prev, codeToolOn: Boolean(r.codeToolOn) }));
         } catch (e) { setErr(String(e).slice(0, 80)); }
       };
+      // 手动压缩上下文：折叠早期消息为纪要，只留最近若干条
+      const compressNow = async () => {
+        setErr('');
+        setBusy('room-compress-now');
+        try {
+          await rpc('room-compress-now', { id: roomId });
+          const r = await rpc('room-get', { id: roomId });
+          setRoom(r.room || r);
+        } catch (e) { setErr(`压缩失败：${String(e).slice(0, 80)}`); }
+        setBusy('');
+      };
+      // 清空上下文：删除全部消息，只留一条系统说明
+      const clearContext = async () => {
+        setErr('');
+        setBusy('room-clear-context');
+        try {
+          await rpc('room-clear-context', { id: roomId });
+          const r = await rpc('room-get', { id: roomId });
+          setRoom(r.room || r);
+        } catch (e) { setErr(`清空失败：${String(e).slice(0, 80)}`); }
+        setBusy('');
+      };
       const saveAnchor = async () => {
         setBusy('room-update-anchor');
         setErr('');
@@ -896,6 +918,18 @@ window.__ModuleLoader__.load({
                 : miniBtn,
               onClick: () => setRoomCodeTool(!room.codeToolOn),
             }, room.codeToolOn ? '⚡ 执行命令：开' : '⚡ 执行命令'),
+            h('button', {
+              title: '手动压缩上下文：把早期消息折叠成纪要，只留最近若干条（每 25 轮也会自动压缩）',
+              style: miniBtn,
+              disabled: !!busy,
+              onClick: compressNow,
+            }, busy === 'room-compress-now' ? '压缩中…' : '🧵 压缩'),
+            h('button', {
+              title: '清空上下文：删除全部消息（不可恢复），只剩一条系统说明',
+              style: { ...miniBtn, color: 'var(--dsw-alias-state-error-primary)' },
+              disabled: !!busy,
+              onClick: clearContext,
+            }, busy === 'room-clear-context' ? '清空中…' : '🧹 清空'),
           ),
         ),
         room.codeToolOn
@@ -909,6 +943,7 @@ window.__ModuleLoader__.load({
             ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 12 } }, '● 进行中')
             : h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontSize: 12 } }, '● 已暂停'),
           room.round ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `第 ${room.round}/${room.maxRounds || 50} 轮`) : null,
+          h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `每 ${room.compressEvery || 25} 轮自动压缩`),
           h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `${room.modeLabel || '主持人'}模式`),
           room.moderator ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `主持：${room.moderator}`) : null,
           h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `消息 ${room.messageCount}`),

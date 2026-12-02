@@ -21,6 +21,7 @@
  */
 
 import fs from 'node:fs';
+import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
@@ -52,6 +53,9 @@ function normalize(raw) {
     moderatorMaxMessages: num(c.moderatorMaxMessages, 40, 10, 200),  // 主持人参考的最近消息条数
     maxRounds: num(c.maxRounds, 50, 1, 200),                          // 最多讨论轮数，到点自动收尾（0=不限；房间级设置优先）
     todoRetentionDays: num(c.todoRetentionDays, 30, 1, 3650),         // 已勾选待办的保留天数，超期自动清理（默认 30 天）
+    // 危险开关：默认关闭。开启后成员回复里的 ```shell 代码块会被本机 shell 直接执行（完全权限）。
+    enableCodeTool: Boolean(c.enableCodeTool),
+    codeToolTimeoutMs: num(c.codeToolTimeoutMs, 30000, 3000, 300000),
   };
 }
 
@@ -122,6 +126,42 @@ async function askModel(ep, messages, cfg, signal) {
   }
 }
 
+/* 危险开关（默认关）：enableCodeTool 开启后，成员回复中的 ```shell 代码块会被本机 shell 执行（完全权限）。
+ * 结果以【代码执行】系统消息回填进房间，让全员可见。每条回复最多执行 3 个代码块。 */
+function runCmd(cmd, timeoutMs) {
+  return new Promise((resolve) => {
+    try {
+      exec(cmd, { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+        const out = String(stdout || '');
+        const errOut = String(stderr || '');
+        const extra = err ? `\n⚠️ 失败（${err.code ?? 'error'}）${err.signal ? ' · ' + err.signal : ''}` : '';
+        resolve({ code: err ? 1 : 0, out: clip((out + (errOut ? `\n[stderr] ${errOut}` : '') + extra).trim(), 1500) });
+      });
+    } catch (e) {
+      resolve({ code: 1, out: clip(String(e?.message ?? e), 500) });
+    }
+  });
+}
+
+async function runCodeFences(room, content, cfg, paths, store) {
+  if (!Boolean(store?.codeToolOn ?? cfg.enableCodeTool)) return;
+  const re = /```(?:shell|bash|sh|cmd|powershell)\s*\n([\s\S]*?)```/g;
+  let m = null;
+  let n = 0;
+  while ((m = re.exec(content)) && n < 3) {
+    const cmd = String(m[1] || '').trim();
+    if (cmd) {
+      n += 1;
+      const r = await runCmd(cmd, cfg.codeToolTimeoutMs);
+      appendMessage(room, {
+        kind: 'system', name: '代码执行',
+        content: `$ ${clip(cmd, 500)}\n${r.code === 0 ? '✅ 已执行' : '⚠️ 执行失败'}\n${r.out || '（无输出）'}`,
+      });
+      persist(paths.dataDir);
+    }
+  }
+}
+
 /* -------------------------------------------------------- discussion */
 
 function memberEndpoints(store, room) {
@@ -130,21 +170,24 @@ function memberEndpoints(store, room) {
     .filter(Boolean);
 }
 
-function buildPersona(ep, room, cfg) {
+function buildPersona(ep, room, cfg, store) {
   // 房间内角色优先：room.memberRoles[ep.id] 是该成员在本房间单独配置的人格；没有则用成员全局人格
   const base = (((room.memberRoles && room.memberRoles[ep.id]) || '').trim() || (ep.persona || '')).trim();
   const topic = room.topic || room.title || '未命名话题';
   const hint = `回复请用中文，简洁（建议不超过 ${cfg.replyHint} 字），围绕主题发言，` +
     '可以 @其他成员的名字 提问/反驳/补充，但不要替别人发言，不要复述规则。' +
-    '若你本轮没有新的补充（观点与他人一致、无异议等），只需回复「本轮无补充」，不要重复他人观点。';
+    '若你本轮没有新的补充（观点与他人一致、无异议等），只需回复「本轮无补充」，不要重复他人观点。' +
+    (Boolean(store?.codeToolOn ?? cfg.enableCodeTool)
+      ? '【命令执行已开启】你可以在回复末尾用 ```shell 代码块包裹要在本机执行的命令（最多 3 条），系统会执行并把输出发回群聊；只有必要时才用。'
+      : '');
   return base
     ? `${base}\n\n你正在参与多模型群聊「${room.title}」，主题：${topic}。${hint}`
     : `你是「${ep.name}」（模型 ${ep.model}），正在参与多模型群聊「${room.title}」，主题：${topic}。${hint}`;
 }
 
 /** 把房间转录折叠成给模型的 messages（系统人设 + 最近 maxHistory 条发言）。 */
-function buildMessages(ep, room, cfg) {
-  const messages = [{ role: 'system', content: buildPersona(ep, room, cfg) }];
+function buildMessages(ep, room, cfg, store) {
+  const messages = [{ role: 'system', content: buildPersona(ep, room, cfg, store) }];
   const tail = room.messages.slice(-cfg.maxHistory);
   for (const m of tail) {
     if (m.kind === 'system') {
@@ -193,7 +236,7 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
       for (const ep of members) {
         if (!room.running) break;
         try {
-          const messages = buildMessages(ep, room, cfg);
+          const messages = buildMessages(ep, room, cfg, store);
           const content = await askModel(ep, messages, cfg);
           const trimmed = content.trim();
           // 无补充即跳过：不占用消息位，避免确认性发言刷屏（允许「本轮无补充/无补充/暂不补充/跳过/过」）
@@ -202,6 +245,8 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
             continue;
           }
           appendMessage(room, { kind: 'model', name: ep.name, endpointId: ep.id, color: ep.color, content });
+          // 危险开关：开启后成员回复里的 ```shell 代码块会被本机 shell 执行（结果回填房间）
+          await runCodeFences(room, content, cfg, paths, store);
           if (/^\s*(讨论结束|结束讨论)\s*[。！!.]?\s*$/.test(content.slice(0, 40))) {
             room.running = false;
             endedByKeyword = true;
@@ -314,7 +359,7 @@ async function rushTurn(ctx, cfg, paths, store, room) {
   const shared = new AbortController();
   const tasks = members.map(async (member) => {
     try {
-      const content = await askModel(member, buildMessages(member, room, cfg), cfg, shared.signal);
+      const content = await askModel(member, buildMessages(member, room, cfg, store), cfg, shared.signal);
       return { ep: member, content };
     } catch {
       return { ep: member, content: null };
@@ -324,6 +369,7 @@ async function rushTurn(ctx, cfg, paths, store, room) {
   shared.abort();
   if (winner && winner.content) {
     appendMessage(room, { kind: 'rush', name: winner.ep.name, endpointId: winner.ep.id, color: winner.ep.color, content: winner.content });
+    await runCodeFences(room, winner.content, cfg, paths, store);
     persist(paths.dataDir);
     if (/^\s*(讨论结束|结束讨论)\s*[。！!.]?\s*$/.test(winner.content.slice(0, 40))) return true;
   }
@@ -619,6 +665,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           case 'state': {
             result = {
               ok: true,
+              codeToolOn: Boolean(store.codeToolOn ?? cfg.enableCodeTool),
               endpoints: store.endpoints.map(maskEndpoint),
               rooms: store.rooms.map((r) => roomSummary(r, store)),
               presets: PRESET_TEAMS.map((t) => ({ id: t.id, label: t.label, desc: t.desc, roles: t.roles.map((r) => r.name) })),
@@ -630,6 +677,13 @@ function registerClientRpc(ctx, cfg, paths, store) {
                   .map((e) => [e.name, { name: e.name, persona: e.persona || '', color: e.color }]),
               ]).values()),
             };
+            break;
+          }
+          case 'settings-set-code-tool': {
+            // 危险开关：允许成员执行本机命令（完全权限）。默认关闭；开启后成员回复中的 ```shell 会被本机 shell 执行。
+            store.codeToolOn = Boolean(p.on);
+            persist(paths.dataDir);
+            result = { ok: true, codeToolOn: store.codeToolOn };
             break;
           }
           case 'team-preset-create': {

@@ -225,17 +225,6 @@ window.__ModuleLoader__.load({
         } catch (e) { setMsg(`清理失败：${String(e).slice(0, 80)}`); }
       };
 
-      // 危险开关：允许成员执行本机命令（完全权限），默认关闭
-      const setCodeTool = async (on) => {
-        setMsg('');
-        try {
-          const r = await rpc('settings-set-code-tool', { on });
-          setState((s) => ({ ...s, codeToolOn: Boolean(r.codeToolOn) }));
-          setMsg(on ? '⚠️ 已开启成员命令执行（完全权限，谨慎使用）' : '已关闭成员命令执行');
-          setTimeout(() => setMsg(''), 5000);
-        } catch (e) { setMsg(`设置失败：${String(e).slice(0, 80)}`); }
-      };
-
       const toggleMember = (id) => {
         setRoomDraft((d) => {
           const on = !d.memberIds.includes(id);
@@ -327,7 +316,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.57'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.58'),
               ),
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, '多 AI 成员组队 · 围绕问题讨论 · 自动产出结论'),
             ),
@@ -403,18 +392,6 @@ window.__ModuleLoader__.load({
                 ),
               )))
           : h('div', { style: card }, h('span', { style: muted }, '还没有群聊。点「创建群聊」，或在一套模板上点「一键拉群」，自动建群并预设好每位成员的角色。')),
-
-        /* 危险开关：允许成员执行本机命令（完全权限，默认关闭） */
-        h('div', { style: { ...card, gap: 5, borderColor: state.codeToolOn ? 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 55%, transparent)' : undefined } },
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' } },
-            h('input', { type: 'checkbox', checked: Boolean(state.codeToolOn), onChange: (e) => setCodeTool(e.target.checked) }),
-            h('span', { style: { fontWeight: 700, fontSize: 13 } }, '允许成员执行本机命令（完全权限）'),
-            h('span', { style: { ...muted, fontSize: 11 } }, state.codeToolOn ? '已开启' : '已关闭'),
-          ),
-          h('span', { style: { ...muted, fontSize: 11 } }, state.codeToolOn
-            ? '⚠️ 开启中：成员回复里的 ```shell 代码块会被本机 shell 直接执行，结果回填群聊。仅在你信任全部模型端点时开启。'
-            : '危险开关（默认关闭）：开启后，成员回复里用 ```shell 包裹命令即可在本机执行任意命令。'),
-        ),
 
         /* 管理成员 弹窗（主页不展示成员模块，收进弹窗） */
         showMembers
@@ -800,6 +777,14 @@ window.__ModuleLoader__.load({
         setAnchorEditItems((room?.anchor?.items || []).map((x) => x.text).join('\n'));
       };
       const closeAnchorEdit = () => { setAnchorEdit(false); setAnchorEditTopic(''); setAnchorEditItems(''); };
+      // 房间级危险开关：只对本房间成员生效（允许执行本机命令）
+      const setRoomCodeTool = async (on) => {
+        setErr('');
+        try {
+          const r = await rpc('room-set-code-tool', { id: roomId, on });
+          setRoom((prev) => ({ ...prev, codeToolOn: Boolean(r.codeToolOn) }));
+        } catch (e) { setErr(String(e).slice(0, 80)); }
+      };
       const saveAnchor = async () => {
         setBusy('room-update-anchor');
         setErr('');
@@ -875,6 +860,10 @@ window.__ModuleLoader__.load({
             h('button', { style: btnStyle, onClick: onBack }, '← 返回'),
             h('span', { style: { fontWeight: 600, fontSize: 13 } }, room.title),
             status,
+            h('label', { title: '危险开关：开启后成员可在回复里用 ```shell 代码块执行本机命令（完全权限）', style: { display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', marginLeft: 2 } },
+              h('input', { type: 'checkbox', checked: Boolean(room.codeToolOn), onChange: (e) => setRoomCodeTool(e.target.checked) }),
+              h('span', { style: { fontSize: 11, fontWeight: 600, color: room.codeToolOn ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)' } }, '⚡ 允许执行命令'),
+            ),
           ),
           room.topic ? h('div', { style: muted }, `主题：${room.topic}`) : null,
           h('div', { style: muted }, `成员：${room.members.length ? room.members.join('、') : '（无）'}${room.moderator ? ` · 主持/总结：${room.moderator}` : ''}`),
@@ -893,6 +882,11 @@ window.__ModuleLoader__.load({
             err ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, err) : null,
           ),
         ),
+        room.codeToolOn
+          ? h('div', { style: { ...card, padding: '4px 12px', borderColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 55%, transparent)' } },
+              h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-state-error-primary)' } }, '⚠️ 本房间已开启命令执行：成员可用 ```shell 执行本机任意命令（完全权限）。'),
+            )
+          : null,
         h('div', { style: { ...card, flexDirection: 'row', alignItems: 'center', gap: 10, padding: '7px 12px', flexWrap: 'wrap' } },
           h('span', { style: { fontWeight: 700, fontSize: 12 } }, '📊 讨论状态'),
           room.running

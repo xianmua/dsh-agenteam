@@ -144,7 +144,7 @@ function runCmd(cmd, timeoutMs) {
 }
 
 async function runCodeFences(room, content, cfg, paths, store) {
-  if (!Boolean(store?.codeToolOn ?? cfg.enableCodeTool)) return;
+  if (!Boolean(room?.codeToolOn ?? store?.codeToolOn ?? cfg.enableCodeTool)) return;
   const re = /```(?:shell|bash|sh|cmd|powershell)\s*\n([\s\S]*?)```/g;
   let m = null;
   let n = 0;
@@ -177,7 +177,7 @@ function buildPersona(ep, room, cfg, store) {
   const hint = `回复请用中文，简洁（建议不超过 ${cfg.replyHint} 字），围绕主题发言，` +
     '可以 @其他成员的名字 提问/反驳/补充，但不要替别人发言，不要复述规则。' +
     '若你本轮没有新的补充（观点与他人一致、无异议等），只需回复「本轮无补充」，不要重复他人观点。' +
-    (Boolean(store?.codeToolOn ?? cfg.enableCodeTool)
+    (Boolean(room?.codeToolOn ?? store?.codeToolOn ?? cfg.enableCodeTool)
       ? '【命令执行已开启】你可以在回复末尾用 ```shell 代码块包裹要在本机执行的命令（最多 3 条），系统会执行并把输出发回群聊；只有必要时才用。'
       : '');
   return base
@@ -479,6 +479,7 @@ function roomSummary(r, store) {
     summarizing: Boolean(r.summarizing),
     round: r.round || 0,
     maxRounds: r.maxRounds || 50,
+    codeToolOn: Boolean(r.codeToolOn ?? store?.codeToolOn),
     members,
     summarizer: summarizer ? summarizer.name : null,
     moderator: summarizer ? summarizer.name : null, // 主持与总结同一个模型
@@ -680,10 +681,19 @@ function registerClientRpc(ctx, cfg, paths, store) {
             break;
           }
           case 'settings-set-code-tool': {
-            // 危险开关：允许成员执行本机命令（完全权限）。默认关闭；开启后成员回复中的 ```shell 会被本机 shell 执行。
+            // 危险开关（全局默认）：允许成员执行本机命令（完全权限）。默认关闭；开启后成员回复中的 ```shell 会被本机 shell 执行。
             store.codeToolOn = Boolean(p.on);
             persist(paths.dataDir);
             result = { ok: true, codeToolOn: store.codeToolOn };
+            break;
+          }
+          case 'room-set-code-tool': {
+            // 房间级危险开关：优先于全局，只对本房间生效
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('房间不存在');
+            room.codeToolOn = Boolean(p.on);
+            persist(paths.dataDir);
+            result = { ok: true, codeToolOn: room.codeToolOn };
             break;
           }
           case 'team-preset-create': {

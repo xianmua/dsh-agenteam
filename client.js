@@ -316,7 +316,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.64'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.65'),
               ),
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, '多 AI 成员组队 · 围绕问题讨论 · 自动产出结论'),
             ),
@@ -905,13 +905,19 @@ window.__ModuleLoader__.load({
               style: { ...btnStyle, color: showRoles ? 'var(--dsw-alias-brand-primary)' : undefined },
               onClick: () => { setShowRoles(!showRoles); },
             }, showRoles ? '收起角色 ✕' : '⚙ 成员角色'),
-            h('button', {
-              title: '危险开关：开启后成员可在回复里用 ```shell 代码块执行本机命令（完全权限）',
-              style: room.codeToolOn
-                ? { ...miniBtn, color: 'var(--dsw-alias-state-error-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 55%, transparent)' }
-                : miniBtn,
-              onClick: () => setRoomCodeTool(!room.codeToolOn),
-            }, room.codeToolOn ? '⚡ 执行命令：开' : '⚡ 执行命令'),
+            h('select', {
+              title: '成员权限：仅聊天（默认）=不执行命令；完全权限=成员可用 ```shell 在本机执行任意命令（危险）',
+              value: room.codeToolOn ? 'full' : 'chat',
+              onChange: (e) => setRoomCodeTool(e.target.value === 'full'),
+              style: {
+                ...miniBtn, cursor: 'pointer', minHeight: 24, appearance: 'auto',
+                color: room.codeToolOn ? 'var(--dsw-alias-state-error-primary)' : undefined,
+                borderColor: room.codeToolOn ? 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 55%, transparent)' : undefined,
+              },
+            },
+              h('option', { value: 'chat' }, '🔒 仅聊天'),
+              h('option', { value: 'full' }, '⚡ 完全权限'),
+            ),
             h('button', {
               title: '手动压缩上下文：把早期消息折叠成纪要，只留最近若干条（消息满 100 条也会自动压缩）',
               style: miniBtn,

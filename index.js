@@ -25,6 +25,7 @@ import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
+const PLUGIN_VERSION = '0.6.7'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -714,6 +715,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           case 'state': {
             result = {
               ok: true,
+              serverVersion: PLUGIN_VERSION,
               codeToolOn: Boolean(store.codeToolOn ?? cfg.enableCodeTool),
               endpoints: store.endpoints.map(maskEndpoint),
               rooms: store.rooms.map((r) => roomSummary(r, store)),

@@ -282,9 +282,11 @@ if(store.members[ep.id].skipStreak>=3){appendMessage(room,{kind:'system',name:'�
 if(store.members&&store.members[ep.id])store.members[ep.id].skipStreak=0;
           // 危险开关：开启后成员回复里的 ```shell 代码块会被本机 shell 执行（结果回填群聊）
           await runCodeFences(room, content, cfg, paths, store);
-          if (/^\s*(讨论结束|结束讨论)\s*[。！!.]?\s*$/.test(content.slice(0, 40))) {
+          // 收尾信号：任何成员说"同意收尾/可以收尾/就到这里"等，当场停止讨论（不必等主持人）
+          if (/同意收尾|可以收尾|收尾吧|就到这里|就这样吧|差不多了|没(有)?其他(要)?说的?|讨论结束|结束讨论/.test(content)) {
             room.running = false;
             endedByKeyword = true;
+            break;
           }
         } catch (e) {
           appendMessage(room, {
@@ -415,7 +417,7 @@ async function rushTurn(ctx, cfg, paths, store, room) {
     appendMessage(room, { kind: 'rush', name: winner.ep.name, endpointId: winner.ep.id, color: winner.ep.color, content: winner.content });
     await runCodeFences(room, winner.content, cfg, paths, store);
     persist(paths.dataDir);
-    if (/^\s*(讨论结束|结束讨论)\s*[。！!.]?\s*$/.test(winner.content.slice(0, 40))) return true;
+    if (/同意收尾|可以收尾|收尾吧|就到这里|就这样吧|差不多了|讨论结束|结束讨论/.test(winner.content)) return true;
   }
   return false;
 }

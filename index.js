@@ -51,6 +51,7 @@ function normalize(raw) {
     moderatorEveryRounds: num(c.moderatorEveryRounds, 2, 1, 6),      // 每 N 轮主持人介入一次（0=关闭）
     moderatorMaxMessages: num(c.moderatorMaxMessages, 40, 10, 200),  // 主持人参考的最近消息条数
     maxRounds: num(c.maxRounds, 50, 1, 200),                          // 最多讨论轮数，到点自动收尾（0=不限；房间级设置优先）
+    todoRetentionDays: num(c.todoRetentionDays, 30, 1, 3650),         // 已勾选待办的保留天数，超期自动清理（默认 30 天）
   };
 }
 
@@ -134,7 +135,8 @@ function buildPersona(ep, room, cfg) {
   const base = (((room.memberRoles && room.memberRoles[ep.id]) || '').trim() || (ep.persona || '')).trim();
   const topic = room.topic || room.title || '未命名话题';
   const hint = `回复请用中文，简洁（建议不超过 ${cfg.replyHint} 字），围绕主题发言，` +
-    '可以 @其他成员的名字 提问/反驳/补充，但不要替别人发言，不要复述规则。';
+    '可以 @其他成员的名字 提问/反驳/补充，但不要替别人发言，不要复述规则。' +
+    '若你本轮没有新的补充（观点与他人一致、无异议等），只需回复「本轮无补充」，不要重复他人观点。';
   return base
     ? `${base}\n\n你正在参与多模型群聊「${room.title}」，主题：${topic}。${hint}`
     : `你是「${ep.name}」（模型 ${ep.model}），正在参与多模型群聊「${room.title}」，主题：${topic}。${hint}`;
@@ -193,6 +195,12 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
         try {
           const messages = buildMessages(ep, room, cfg);
           const content = await askModel(ep, messages, cfg);
+          const trimmed = content.trim();
+          // 无补充即跳过：不占用消息位，避免确认性发言刷屏（允许「本轮无补充/无补充/暂不补充/跳过/过」）
+          if (/^[（(]?(本轮无补充|无补充|暂不补充|跳过|过)[)）]?[。！!.]?$/.test(trimmed)) {
+            console.warn(`[${PLUGIN_ID}] ${ep.name} 本轮无补充，跳过。`);
+            continue;
+          }
           appendMessage(room, { kind: 'model', name: ep.name, endpointId: ep.id, color: ep.color, content });
           if (/^\s*(讨论结束|结束讨论)\s*[。！!.]?\s*$/.test(content.slice(0, 40))) {
             room.running = false;
@@ -395,7 +403,7 @@ async function summarizeRoom(cfg, paths, store, room) {
         .map((l) => l.replace(/^[-*\s]+/, '').trim())
         .filter((t) => t && t !== '（无）' && !/^(无|暂无)/.test(t))
         .slice(0, 8)
-        .map((text) => ({ id: uid('i'), text: clip(text, 300), done: false }));
+        .map((text) => ({ id: uid('i'), text: clip(text, 300), done: false, ts: Date.now() }));
     } catch (e) { /* 待办提取失败不阻塞总结 */ }
     room.todos = todos;
     persist(paths.dataDir);
@@ -888,6 +896,15 @@ function registerClientRpc(ctx, cfg, paths, store) {
           case 'room-get': {
             const room = store.rooms.find((r) => r.id === p.id);
             if (!room) throw new Error('房间不存在');
+            // 过期待办清理：已勾选且超过保留天数（默认 30 天，配置 todoRetentionDays 可调）的待办自动移除
+            const retention = Math.max(1, cfg.todoRetentionDays || 30) * 864e5;
+            if (Array.isArray(room.todos)) {
+              const kept = room.todos.filter((it) => !(it.done && it.ts && Date.now() - it.ts > retention));
+              if (kept.length !== room.todos.length) {
+                room.todos = kept;
+                persist(paths.dataDir);
+              }
+            }
             result = {
               ok: true,
               room: {

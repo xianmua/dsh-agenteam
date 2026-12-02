@@ -316,7 +316,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.59'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.60'),
               ),
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, '多 AI 成员组队 · 围绕问题讨论 · 自动产出结论'),
             ),
@@ -677,7 +677,8 @@ window.__ModuleLoader__.load({
       // 折叠：已完成项默认收进一行（关掉即视为收尾，防止撑爆定长状态卡）
       const [anchorDoneOpen, setAnchorDoneOpen] = React.useState(false);
       const [todosDoneOpen, setTodosDoneOpen] = React.useState(false);
-      const [todosCardOpen, setTodosCardOpen] = React.useState(false); // 待办卡整体默认折叠成一行
+      const [anchorCardOpen, setAnchorCardOpen] = React.useState(true); // 锚点面板默认展开（P0）
+      const [todosCardOpen, setTodosCardOpen] = React.useState(false);  // 待办面板由头部按钮开关
       // 记忆上次阅览位置：按房间保存（localStorage，刷新后仍在）
       const listRef = React.useRef(null);
       const atBottomRef = React.useRef(true);
@@ -861,10 +862,6 @@ window.__ModuleLoader__.load({
             h('button', { style: btnStyle, onClick: onBack }, '← 返回'),
             h('span', { style: { fontWeight: 600, fontSize: 13 } }, room.title),
             status,
-            h('label', { title: '危险开关：开启后成员可在回复里用 ```shell 代码块执行本机命令（完全权限）', style: { display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', marginLeft: 2 } },
-              h('input', { type: 'checkbox', checked: Boolean(room.codeToolOn), onChange: (e) => setRoomCodeTool(e.target.checked) }),
-              h('span', { style: { fontSize: 11, fontWeight: 600, color: room.codeToolOn ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)' } }, '⚡ 允许执行命令'),
-            ),
           ),
           room.topic ? h('div', { style: muted }, `主题：${room.topic}`) : null,
           h('div', { style: muted }, `成员：${room.members.length ? room.members.join('、') : '（无）'}${room.moderator ? ` · 主持/总结：${room.moderator}` : ''}`),
@@ -881,6 +878,24 @@ window.__ModuleLoader__.load({
               onClick: () => { setShowRoles(!showRoles); },
             }, showRoles ? '收起角色 ✕' : '⚙ 成员角色'),
             err ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, err) : null,
+          ),
+          /* 按钮操作块：锚点 / 待办 / 执行命令 面板开关 */
+          h('div', { style: rowStyle, margin: 0 },
+            h('button', {
+              style: anchorCardOpen ? { ...miniBtn, color: 'var(--dsw-alias-brand-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent)' } : miniBtn,
+              onClick: () => setAnchorCardOpen(!anchorCardOpen),
+            }, `📍 锚点 ${anchorCardOpen ? '▾' : '▸'}`),
+            h('button', {
+              style: todosCardOpen ? { ...miniBtn, color: 'var(--dsw-alias-brand-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent)' } : miniBtn,
+              onClick: () => setTodosCardOpen(!todosCardOpen),
+            }, `✅ 待办 ${todosCardOpen ? '▾' : '▸'}`),
+            h('button', {
+              title: '危险开关：开启后成员可在回复里用 ```shell 代码块执行本机命令（完全权限）',
+              style: room.codeToolOn
+                ? { ...miniBtn, color: 'var(--dsw-alias-state-error-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 55%, transparent)' }
+                : miniBtn,
+              onClick: () => setRoomCodeTool(!room.codeToolOn),
+            }, room.codeToolOn ? '⚡ 执行命令：开' : '⚡ 执行命令'),
           ),
         ),
         room.codeToolOn
@@ -908,9 +923,10 @@ window.__ModuleLoader__.load({
               )
             : null,
         ),
-        (!(room.anchor && (room.anchor.topic || (room.anchor.items || []).length)) && !anchorEdit)
-          ? h('button', { style: btnStyle, onClick: openAnchorEdit }, '📍 设置锚点')
-          : h('div', { style: { ...card, gap: 5 } },
+        anchorCardOpen
+          ? ((!(room.anchor && (room.anchor.topic || (room.anchor.items || []).length)) && !anchorEdit)
+              ? h('button', { style: btnStyle, onClick: openAnchorEdit }, '📍 设置锚点')
+              : h('div', { style: { ...card, gap: 5 } },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
                 h('span', { style: { fontWeight: 700, fontSize: 12 } }, '📍 锚点'),
                 h('span', { style: { ...muted, fontSize: 11 } }, '会前议题 / 下一步清单（讨论中可勾选）'),
@@ -941,23 +957,23 @@ window.__ModuleLoader__.load({
                         )
                       : null,
                   ),
-            ),
-        (room.todos && room.todos.length)
+            ))
+          : null,
+        (todosCardOpen && room.todos && room.todos.length)
           ? h('div', { style: { ...card, gap: 5 } },
-              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', onClick: () => setTodosCardOpen(!todosCardOpen) } },
-                h('span', { style: { fontWeight: 700, fontSize: 12 } }, `✅ 待办 ${todosCardOpen ? '▾' : '▸'}`),
-                h('span', { style: { ...muted, fontSize: 11 } }, `${todoDone}/${todoItems.length} 已完成${todoActive.length ? '' : ' · 已收尾'}`),
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                h('span', { style: { fontWeight: 700, fontSize: 12 } }, '✅ 待办（讨论自动汇总）'),
+                h('span', { style: { ...muted, fontSize: 11 } }, `${todoDone}/${todoItems.length} 已完成`),
                 todoActive.length === 0 && todoItems.length > 0
                   ? h('span', { style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-success-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, '已收尾')
                   : null,
               ),
-              todosCardOpen
-                ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
-                    todoActive.map((it) => h('label', { key: it.id, style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12 } },
-                      h('input', { type: 'checkbox', checked: false, onChange: () => checkItem('todos', it.id, true) }),
-                      h('span', {}, it.text),
-                    )),
-                    doneFold(todosDoneOpen, setTodosDoneOpen, todoDoneList.length),
+              h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+                todoActive.map((it) => h('label', { key: it.id, style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12 } },
+                  h('input', { type: 'checkbox', checked: false, onChange: () => checkItem('todos', it.id, true) }),
+                  h('span', {}, it.text),
+                )),
+                doneFold(todosDoneOpen, setTodosDoneOpen, todoDoneList.length),
                     todosDoneOpen
                       ? todoDoneList.map((it) => h('label', { key: it.id, style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, opacity: 0.55 } },
                           h('input', { type: 'checkbox', checked: true, onChange: () => checkItem('todos', it.id, false) }),
@@ -965,8 +981,7 @@ window.__ModuleLoader__.load({
                           h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))' } }, '已归档'),
                         ))
                       : null,
-                  )
-                : null,
+              ),
             )
           : null,
         showRoles

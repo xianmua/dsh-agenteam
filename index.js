@@ -4,13 +4,13 @@
  * 功能（v0.1 MVP）：
  *  1. 端点管理：自定义 OpenAI 兼容 API（baseUrl + apiKey + model + 人设），
  *     可增删改、可一键"测试"连通性。
- *  2. 聊天室：创建一个房间，指定主题、选择参与讨论的模型成员，
+ *  2. 聊天室：创建一个群聊，指定主题、选择参与讨论的模型成员，
  *     可指定由哪个模型担任「总结者」。
  *  3. 多模型讨论：启动后各成员按序围绕主题轮流发言（互相可见完整转录），
  *     用户可随时插话；"停止"立即中断。模型回复带"讨论结束"字样时自动收尾。
  *  4. 讨论总结：讨论停止后（手动停止或自然收尾），指定模型通读全部转录，
  *     输出结构化总结（背景 / 各方观点 / 共识与分歧 / 结论方案 / 遗留问题），
- *     以「📋 讨论总结」消息附在房间末尾；可随时重新生成。
+ *     以「📋 讨论总结」消息附在群聊末尾；可随时重新生成。
  *
  * 信任模型：所有写操作都来自用户本人操作的设置页/聊天室界面（RPC 同源），
  * 模型（对话 agent）没有直接改聊天室数据的工具。
@@ -51,7 +51,7 @@ function normalize(raw) {
     summarizeMaxMessages: num(c.summarizeMaxMessages, 120, 10, 400), // 总结时最多参考的消息条数
     moderatorEveryRounds: num(c.moderatorEveryRounds, 2, 1, 6),      // 每 N 轮主持人介入一次（0=关闭）
     moderatorMaxMessages: num(c.moderatorMaxMessages, 40, 10, 200),  // 主持人参考的最近消息条数
-    maxRounds: num(c.maxRounds, 50, 1, 100),                          // 最多讨论轮数，到点自动收尾（0=不限；房间级设置优先）
+    maxRounds: num(c.maxRounds, 50, 1, 100),                          // 最多讨论轮数，到点自动收尾（0=不限；群聊级设置优先）
     compressEveryRounds: num(c.compressEveryRounds, 25, 5, 100),      // 每 N 轮自动压缩一次上下文（减轻上下文负担）
     todoRetentionDays: num(c.todoRetentionDays, 30, 1, 3650),         // 已勾选待办的保留天数，超期自动清理（默认 30 天）
     // 危险开关：默认关闭。开启后成员回复里的 ```shell 代码块会被本机 shell 直接执行（完全权限）。
@@ -128,7 +128,7 @@ async function askModel(ep, messages, cfg, signal) {
 }
 
 /* 危险开关（默认关）：enableCodeTool 开启后，成员回复中的 ```shell 代码块会被本机 shell 执行（完全权限）。
- * 结果以【代码执行】系统消息回填进房间，让全员可见。每条回复最多执行 3 个代码块。 */
+ * 结果以【代码执行】系统消息回填进群聊，让全员可见。每条回复最多执行 3 个代码块。 */
 function runCmd(cmd, timeoutMs) {
   return new Promise((resolve) => {
     try {
@@ -202,7 +202,7 @@ function memberEndpoints(store, room) {
 }
 
 function buildPersona(ep, room, cfg, store) {
-  // 房间内角色优先：room.memberRoles[ep.id] 是该成员在本房间单独配置的人格；没有则用成员全局人格
+  // 群聊内角色优先：room.memberRoles[ep.id] 是该成员在本群聊单独配置的人格；没有则用成员全局人格
   const base = (((room.memberRoles && room.memberRoles[ep.id]) || '').trim() || (ep.persona || '')).trim();
   const topic = room.topic || room.title || '未命名话题';
   const hint = `回复请用中文，简洁（建议不超过 ${cfg.replyHint} 字），围绕主题发言，` +
@@ -216,7 +216,7 @@ function buildPersona(ep, room, cfg, store) {
     : `你是「${ep.name}」（模型 ${ep.model}），正在参与多模型群聊「${room.title}」，主题：${topic}。${hint}`;
 }
 
-/** 把房间转录折叠成给模型的 messages（系统人设 + 最近 maxHistory 条发言）。 */
+/** 把群聊转录折叠成给模型的 messages（系统人设 + 最近 maxHistory 条发言）。 */
 function buildMessages(ep, room, cfg, store) {
   const messages = [{ role: 'system', content: buildPersona(ep, room, cfg, store) }];
   const tail = room.messages.slice(-cfg.maxHistory);
@@ -240,7 +240,7 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
   while (room.running) {
     const members = memberEndpoints(store, room);
     if (!members.length) {
-      appendMessage(room, { kind: 'system', name: '系统', content: '房间里没有可用成员端点，讨论已结束。' });
+      appendMessage(room, { kind: 'system', name: '系统', content: '群聊里没有可用成员端点，讨论已结束。' });
       room.running = false;
       break;
     }
@@ -276,7 +276,7 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
             continue;
           }
           appendMessage(room, { kind: 'model', name: ep.name, endpointId: ep.id, color: ep.color, content });
-          // 危险开关：开启后成员回复里的 ```shell 代码块会被本机 shell 执行（结果回填房间）
+          // 危险开关：开启后成员回复里的 ```shell 代码块会被本机 shell 执行（结果回填群聊）
           await runCodeFences(room, content, cfg, paths, store);
           if (/^\s*(讨论结束|结束讨论)\s*[。！!.]?\s*$/.test(content.slice(0, 40))) {
             room.running = false;
@@ -313,7 +313,7 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
         console.warn(`[${PLUGIN_ID}] 上下文压缩失败：${String(e?.message ?? e).slice(0, 120)}`);
       }
     }
-    // 轮次上限：到点自动收尾（视为自然收尾，触发自动总结），防止无限讨论。优先用房间级设置，缺省回落全局配置。
+    // 轮次上限：到点自动收尾（视为自然收尾，触发自动总结），防止无限讨论。优先用群聊级设置，缺省回落全局配置。
     const cap = room.maxRounds || cfg.maxRounds;
     if (room.running && cap > 0 && round >= cap) {
       appendMessage(room, { kind: 'system', name: '系统', content: `已达轮次上限（${cap} 轮），讨论自动收尾。` });
@@ -343,7 +343,7 @@ const MODERATOR_SYSTEM = `你是这场多模型讨论的会议主持人。请通
 
 const MODERATOR_COLOR = '#c065f0';
 
-/** 主持/总结模型：创建房间时选定「主持 / 总结」同一个端点，缺省取第一个成员。 */
+/** 主持/总结模型：创建群聊时选定「主持 / 总结」同一个端点，缺省取第一个成员。 */
 function moderatorEndpoint(store, room) {
   return (room.summarizerId && store.endpoints.find((e) => e.id === room.summarizerId))
     || memberEndpoints(store, room)[0];
@@ -526,7 +526,7 @@ function roomSummary(r, store) {
     moderator: summarizer ? summarizer.name : null, // 主持与总结同一个模型
     messageCount: r.messages.length,
     updatedAt: r.messages.length ? r.messages[r.messages.length - 1].ts : r.createdAt,
-    // 房间内成员角色（每个房间独立）：含角色文本，供「成员角色」设置面板使用
+    // 群聊内成员角色（每个群聊独立）：含角色文本，供「成员角色」设置面板使用
     memberRoles: r.memberRoles || {},
     // 会前锚点（议题 + 下一步清单）与自动汇总的待办卡片
     anchor: r.anchor || null,
@@ -638,7 +638,7 @@ function validateEndpoint(p) {
 
 function createRoom(store, p) {
   const title = clip(p.title, 50).trim();
-  if (!title) throw new Error('房间标题必填');
+  if (!title) throw new Error('群聊标题必填');
   const memberIds = (Array.isArray(p.memberIds) ? p.memberIds : [])
     .filter((id) => store.endpoints.some((e) => e.id === id));
   if (!memberIds.length) throw new Error('至少选择一个模型成员');
@@ -646,7 +646,7 @@ function createRoom(store, p) {
   const pick = (v) => (typeof v === 'string' && store.endpoints.some((e) => e.id === v) ? v : memberIds[0]);
   const summarizerId = pick(p.summarizerId);
   const mode = MODES.includes(p.mode) ? p.mode : 'moderator';
-  // 房间内成员角色：{ epId: 人格文本 }，每个房间独立
+  // 群聊内成员角色：{ epId: 人格文本 }，每个群聊独立
   const memberRoles = {};
   if (p.roles && typeof p.roles === 'object') {
     for (const id of memberIds) {
@@ -672,7 +672,7 @@ function createRoom(store, p) {
     title,
     topic: clip(p.topic, 500),
     mode,
-    maxRounds: Math.max(1, Math.min(100, Math.round(num(p.maxRounds, 50)))), // 每个房间独立的轮次上限，最高 100
+    maxRounds: Math.max(1, Math.min(100, Math.round(num(p.maxRounds, 50)))), // 每个群聊独立的轮次上限，最高 100
     compressEvery: Math.max(1, Math.min(100, Math.round(num(p.compressEvery, 25)))), // 每 N 轮自动压缩上下文，默认 25
     createdAt: new Date().toISOString(),
     memberIds,
@@ -712,7 +712,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
               endpoints: store.endpoints.map(maskEndpoint),
               rooms: store.rooms.map((r) => roomSummary(r, store)),
               presets: PRESET_TEAMS.map((t) => ({ id: t.id, label: t.label, desc: t.desc, roles: t.roles.map((r) => r.name) })),
-              // 特定角色目录（模板角色 + 历史已建角色，按名字去重）：创建群聊/房间里按需手动添加
+              // 特定角色目录（模板角色 + 历史已建角色，按名字去重）：创建群聊/群聊里按需手动添加
               rolesCatalog: Array.from(new Map([
                 ...PRESET_TEAMS.flatMap((t) => t.roles.map((r) => [r.name, { name: r.name, persona: r.persona, color: r.color }])),
                 ...store.endpoints
@@ -730,9 +730,9 @@ function registerClientRpc(ctx, cfg, paths, store) {
             break;
           }
           case 'room-set-code-tool': {
-            // 房间级危险开关：优先于全局，只对本房间生效
+            // 群聊级危险开关：优先于全局，只对本群聊生效
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             room.codeToolOn = Boolean(p.on);
             persist(paths.dataDir);
             result = { ok: true, codeToolOn: room.codeToolOn };
@@ -741,7 +741,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           case 'room-clear-context': {
             // 手动清空上下文：清掉全部消息，只留一条系统说明（减少上下文负担）
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             const count = (room.messages || []).length;
             room.messages = [];
             appendMessage(room, { kind: 'system', name: '🧹', content: `上下文已清空（原 ${count} 条消息归档）。` });
@@ -752,7 +752,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           case 'room-compress-now': {
             // 手动压缩上下文
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             await compressRoom(room, cfg, paths, store);
             result = { ok: true };
             break;
@@ -785,7 +785,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
             break;
           }
           case 'preset-create-room': {
-            // 一键拉群：按模板自动建群（房间），成员缺省时创建端点，并把每个人设预置角色人设
+            // 一键拉群：按模板自动建群（群聊），成员缺省时创建端点，并把每个人设预置角色人设
             const preset = PRESET_TEAMS.find((t) => t.id === String(p.presetId || ''));
             if (!preset) throw new Error('未知的群聊模板');
             if (!store.endpoints.length) throw new Error('还没有任何模型连接，请先在「团队成员」添加一个 Agent');
@@ -858,7 +858,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           case 'endpoint-delete': {
             const before = store.endpoints.length;
             store.endpoints = store.endpoints.filter((e) => e.id !== p.id);
-            // 从所有房间的成员列表里移除
+            // 从所有群聊的成员列表里移除
             for (const r of store.rooms) {
               r.memberIds = r.memberIds.filter((id) => id !== p.id);
             }
@@ -920,7 +920,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           }
           case 'room-update-roles': {
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             const roles = {};
             if (p.roles && typeof p.roles === 'object') {
               for (const id of room.memberIds || []) {
@@ -936,7 +936,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           case 'room-update-anchor': {
             // 会前锚点：议题 + 下一步动作清单（可勾选）
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             const a = p.anchor && typeof p.anchor === 'object' ? p.anchor : {};
             const topic = clip(String(a.topic || ''), 500);
             const items = (Array.isArray(a.items) ? a.items : [])
@@ -951,7 +951,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           case 'room-check-item': {
             // 勾选/取消 锚点清单或待办卡片中的一项
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             const list = p.list === 'anchor' ? room.anchor : (p.list === 'todos' ? { items: room.todos || [] } : null);
             if (!list || !Array.isArray(list.items)) throw new Error('清单不存在');
             const item = list.items.find((x) => x.id === p.itemId);
@@ -962,13 +962,13 @@ function registerClientRpc(ctx, cfg, paths, store) {
             break;
           }
           case 'room-add-member': {
-            // 讨论停止后，用户按需给房间添加一个特定角色（kind=role 端点）
+            // 讨论停止后，用户按需给群聊添加一个特定角色（kind=role 端点）
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             const name = clip(String(p.name || '').trim(), 30);
             if (!name) throw new Error('角色名为空');
             if ((memberEndpoints(store, room) || []).some((e) => e.name === name)) {
-              throw new Error('该角色已在房间中');
+              throw new Error('该角色已在群聊中');
             }
             const base = store.endpoints[0] || null;
             let ep = store.endpoints.find((e) => e.name === name)
@@ -996,12 +996,12 @@ function registerClientRpc(ctx, cfg, paths, store) {
             break;
           }
           case 'room-remove-member': {
-            // 角色成员可随时移出房间（大模型是基础成员，不移出；端点本身保留，之后可再加回）
+            // 角色成员可随时移出群聊（大模型是基础成员，不移出；端点本身保留，之后可再加回）
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             const id = String(p.memberId || '');
             const ep = memberEndpoints(store, room).find((e) => e.id === id);
-            if (!ep) throw new Error('成员不在本房间');
+            if (!ep) throw new Error('成员不在本群聊');
             if (ep.kind !== 'role' && !ep.persona) throw new Error('大模型成员不可移出');
             room.memberIds = (room.memberIds || []).filter((x) => x !== id);
             if (room.memberRoles && room.memberRoles[id] !== undefined) delete room.memberRoles[id];
@@ -1013,14 +1013,14 @@ function registerClientRpc(ctx, cfg, paths, store) {
           case 'room-delete': {
             const before = store.rooms.length;
             store.rooms = store.rooms.filter((r) => r.id !== p.id);
-            if (store.rooms.length === before) throw new Error('房间不存在');
+            if (store.rooms.length === before) throw new Error('群聊不存在');
             persist(paths.dataDir);
             result = { ok: true };
             break;
           }
           case 'room-get': {
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             // 过期待办清理：已勾选且超过保留天数（默认 30 天，配置 todoRetentionDays 可调）的待办自动移除
             const retention = Math.max(1, cfg.todoRetentionDays || 30) * 864e5;
             if (Array.isArray(room.todos)) {
@@ -1041,7 +1041,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           }
           case 'user-post': {
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             const text = clip(p.text, 2000).trim();
             if (!text) throw new Error('发言不能为空');
             appendMessage(room, { kind: 'user', name: '你', content: text });
@@ -1056,7 +1056,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
                 console.warn(`[${PLUGIN_ID}] @主持人 总结失败：${String(e?.message ?? e).slice(0, 120)}`);
               });
             } else if (!room.running && !asksSummary && room.memberIds.length) {
-              // 发话即开聊：房间未在讨论时，普通发言自动启动讨论
+              // 发话即开聊：群聊未在讨论时，普通发言自动启动讨论
               room.running = true;
               persist(paths.dataDir);
               void runDiscussion(ctx, cfg, paths, store, room);
@@ -1066,7 +1066,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           }
           case 'discuss-start': {
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             room.running = true;
             persist(paths.dataDir);
             void runDiscussion(ctx, cfg, paths, store, room);
@@ -1075,7 +1075,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           }
           case 'discuss-stop': {
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             room.running = false;
             persist(paths.dataDir);
             result = { ok: true, running: false };
@@ -1083,7 +1083,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           }
           case 'room-summarize': {
             const room = store.rooms.find((r) => r.id === p.id);
-            if (!room) throw new Error('房间不存在');
+            if (!room) throw new Error('群聊不存在');
             if (room.running) throw new Error('讨论还在进行，先停止再生成总结');
             result = await summarizeRoom(cfg, paths, store, room);
             break;
@@ -1115,7 +1115,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
 
 /* ---------------------------------------------------------------- apply */
 
-// 清理重复成员：按去后缀后的名字分组，只保留第一个；历史房间引用一并改指保留者。返回清理数量。
+// 清理重复成员：按去后缀后的名字分组，只保留第一个；历史群聊引用一并改指保留者。返回清理数量。
 function dedupeEndpoints(store) {
   const keepById = new Map();
   const remap = new Map();
@@ -1180,7 +1180,7 @@ export function apply(ctx, config) {
   } catch (e) { console.log(`[${PLUGIN_ID}] 启动去重失败：${e.message}`); }
   if (cfg.enabled) {
     registerClientRpc(ctx, cfg, paths, store);
-    console.log(`[${PLUGIN_ID}] AI 聊天室已启动（${store.endpoints.length} 个端点，${store.rooms.length} 个房间）`);
+    console.log(`[${PLUGIN_ID}] AI 聊天室已启动（${store.endpoints.length} 个端点，${store.rooms.length} 个群聊）`);
   }
   return () => {};
 }

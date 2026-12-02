@@ -2,10 +2,10 @@
  * dsh-agenteam — Client half (web)
  *
  * 侧边栏独立入口「Agenteam」（sidebar.panellist + main 键控面板）：
- *   - 主页合一：讨论房间 + 团队成员两个区块同页展示，不再分页签。
+ *   - 主页合一：讨论群聊 + 团队成员两个区块同页展示，不再分页签。
  *   - 团队成员：全部 Agent 遍历展示，默认折叠为 2 行，点「更多 ›」展开全部；
  *     每张卡片可独立编辑人格 prompt（及名称/地址/key/模型/温度/颜色），可测试、删除。
- *   - 讨论房间：创建房间（标题/主题 + 模式 + 勾选成员 + 指定「主持 / 总结」同一个模型），
+ *   - 讨论群聊：创建群聊（标题/主题 + 模式 + 勾选成员 + 指定「主持 / 总结」同一个模型），
  *     模式可选自由讨论 / 主持人模式 / 抢答模式：主持人模式每 2 轮出会议纪要并点名回应，
  *     抢答模式由主持人出题、全体并行抢答、先答到者发言；判定可收尾时自动结束并出结论。
  * 轮询 room-get（1s）取新消息；样式只用宿主主题 token（--dsw-alias-*）。
@@ -152,7 +152,7 @@ window.__ModuleLoader__.load({
       const createPreset = async (t) => {
         setPresetMsg('');
         try {
-          // 一键拉群：直接创建群聊（房间），自动带出整队成员并预设每个人的角色人设
+          // 一键拉群：直接创建群聊（群聊），自动带出整队成员并预设每个人的角色人设
           const r = await rpc('preset-create-room', { presetId: t.id });
           onOpen(r.room.id);
         } catch (e) { setPresetMsg(`拉群失败：${String(e).slice(0, 80)}`); }
@@ -208,7 +208,7 @@ window.__ModuleLoader__.load({
         setTesting(null);
       };
       const deleteAgent = async (id) => {
-        if (!window.confirm('删除该 Agent？相关房间会自动移除这个成员。')) return;
+        if (!window.confirm('删除该 Agent？相关群聊会自动移除这个成员。')) return;
         try {
           const r = await rpc('endpoint-delete', { id });
           setState((s) => ({ ...s, endpoints: r.endpoints || s.endpoints }));
@@ -232,7 +232,7 @@ window.__ModuleLoader__.load({
           return {
             ...d,
             memberIds: on ? [...d.memberIds, id] : d.memberIds.filter((x) => x !== id),
-            // 选中成员时自动带入其全局人格作为该房间默认角色（可在本房间单独改）
+            // 选中成员时自动带入其全局人格作为该群聊默认角色（可在本群聊单独改）
             roles: on && ep ? { ...d.roles, [id]: ep.persona || '' } : d.roles,
           };
         });
@@ -283,7 +283,7 @@ window.__ModuleLoader__.load({
         } catch (e) { setRoomMsg(`创建失败：${String(e).slice(0, 80)}`); }
       };
       const deleteRoom = async (id) => {
-        if (!window.confirm('删除该房间及全部聊天记录？')) return;
+        if (!window.confirm('删除该群聊及全部聊天记录？')) return;
         try { await rpc('room-delete', { id }); load(); }
         catch (e) { setMsg(`删除失败：${String(e).slice(0, 80)}`); }
       };
@@ -316,14 +316,14 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.61'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.62'),
               ),
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, '多 AI 成员组队 · 围绕问题讨论 · 自动产出结论'),
             ),
           ),
           h('div', { style: { display: 'flex', gap: 8, marginTop: 2, flexWrap: 'wrap' } },
             h('span', { style: statChip }, `${eps.length} 位成员`),
-            h('span', { style: statChip }, `${rooms.length} 个房间`),
+            h('span', { style: statChip }, `${rooms.length} 个群聊`),
             rooms.filter((r) => r.running).length
               ? h('span', { style: { ...statChip, background: 'rgba(255,255,255,0.3)' } }, '● 有讨论进行中')
               : null,
@@ -491,7 +491,7 @@ window.__ModuleLoader__.load({
                 h('span', { style: { fontWeight: 700, fontSize: 15 } }, '创建群聊'),
                 h('button', { style: miniBtn, onClick: () => setShowCreate(false) }, '关闭 ✕'),
               ),
-              h('div', { style: { fontWeight: 700 } }, '新建房间'),
+              h('div', { style: { fontWeight: 700 } }, '新建群聊'),
               h('div', { style: rowStyle, margin: 0 },
                 h('input', { style: inputStyle, value: roomDraft.title, placeholder: '群聊标题，如：AI 会取代人类工作吗？', onChange: (e) => setRoomDraft({ ...roomDraft, title: e.target.value }) }),
                 h('button', {
@@ -505,7 +505,7 @@ window.__ModuleLoader__.load({
                 h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
                   h('textarea', { style: { ...inputStyle, minHeight: 30, resize: 'vertical', width: '100%', fontSize: 11 }, value: roomDraft.anchorTopic, placeholder: '议题：一句话锚定本次要解决什么（如：给 Agenteam 定一套标准讨论流程）', onChange: (e) => setRoomDraft({ ...roomDraft, anchorTopic: e.target.value }) }),
                   h('textarea', { style: { ...inputStyle, minHeight: 48, resize: 'vertical', width: '100%', fontSize: 11 }, value: roomDraft.anchorItems, placeholder: '下一步动作清单（每行一条，讨论中可勾选）：\n- 先用真实小议题试跑 15 分钟\n- 产出 2 条可落地动作', onChange: (e) => setRoomDraft({ ...roomDraft, anchorItems: e.target.value }) }),
-                  h('span', { style: muted }, '锚点卡片会置顶在房间里；讨论中勾选即完成，收尾后主持人自动汇总待办。'),
+                  h('span', { style: muted }, '锚点卡片会置顶在群聊里；讨论中勾选即完成，收尾后主持人自动汇总待办。'),
                 ),
               ),
               h(Field, { label: '成员', wide: true },
@@ -580,7 +580,7 @@ window.__ModuleLoader__.load({
                     : null,
                 ),
               ),
-              h(Field, { label: '本房间角色（每个房间独立）', wide: true },
+              h(Field, { label: '本群聊角色（每个群聊独立）', wide: true },
                 (() => {
                   const modelMembers = roomDraft.memberIds
                     .map((id) => (state.endpoints || []).find((e) => e.id === id))
@@ -595,17 +595,17 @@ window.__ModuleLoader__.load({
                         members.map((m) => h('div', { key: m.id, style: { display: 'flex', gap: 6, alignItems: 'flex-start' } },
                           h(Avatar, { color: m.color, name: m.name, size: 20 }),
                           h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 } },
-                            h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, `${m.name} · 在此房间扮演的角色`),
+                            h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, `${m.name} · 在此群聊扮演的角色`),
                             h('textarea', {
                               style: { ...inputStyle, minHeight: 30, resize: 'vertical', fontSize: 11 },
                               value: roomDraft.roles[m.id] ?? m.persona ?? '',
-                              placeholder: '该成员在本房间的人格/角色，每个房间可以不同',
+                              placeholder: '该成员在本群聊的人格/角色，每个群聊可以不同',
                               onChange: (e) => setRoomDraft({ ...roomDraft, roles: { ...roomDraft.roles, [m.id]: e.target.value } }),
                             }),
                           ),
                         )),
                       )
-                    : h('span', { style: muted }, '先在上方勾选要加入的大模型或添加角色，可在这里为每个成员单独配置本房间的角色/人格。')
+                    : h('span', { style: muted }, '先在上方勾选要加入的大模型或添加角色，可在这里为每个成员单独配置本群聊的角色/人格。')
                 })(),
               ),
               h(Field, { label: '模式', wide: true },
@@ -679,7 +679,7 @@ window.__ModuleLoader__.load({
       const [todosDoneOpen, setTodosDoneOpen] = React.useState(false);
       const [anchorCardOpen, setAnchorCardOpen] = React.useState(true); // 锚点面板默认展开（P0）
       const [todosCardOpen, setTodosCardOpen] = React.useState(false);  // 待办面板由头部按钮开关
-      // 记忆上次阅览位置：按房间保存（localStorage，刷新后仍在）
+      // 记忆上次阅览位置：按群聊保存（localStorage，刷新后仍在）
       const listRef = React.useRef(null);
       const atBottomRef = React.useRef(true);
       const restoreDoneRef = React.useRef(false);
@@ -730,7 +730,7 @@ window.__ModuleLoader__.load({
         return () => { alive = false; clearInterval(timer); };
       }, [roomId]);
 
-      // 进入房间：恢复到上次阅览位置（有内容后再滚）；首次进入自动滚到底
+      // 进入群聊：恢复到上次阅览位置（有内容后再滚）；首次进入自动滚到底
       React.useEffect(() => {
         if (restoreDoneRef.current) return;
         const el = listRef.current;
@@ -779,7 +779,7 @@ window.__ModuleLoader__.load({
         setAnchorEditItems((room?.anchor?.items || []).map((x) => x.text).join('\n'));
       };
       const closeAnchorEdit = () => { setAnchorEdit(false); setAnchorEditTopic(''); setAnchorEditItems(''); };
-      // 房间级危险开关：只对本房间成员生效（允许执行本机命令）
+      // 群聊级危险开关：只对本群聊成员生效（允许执行本机命令）
       const setRoomCodeTool = async (on) => {
         setErr('');
         try {
@@ -827,7 +827,7 @@ window.__ModuleLoader__.load({
         setBusy('');
       };
       const removeMember = async (memberId) => {
-        if (!window.confirm('将该角色成员移出本房间？（角色本身保留，之后可再加回）')) return;
+        if (!window.confirm('将该角色成员移出本群聊？（角色本身保留，之后可再加回）')) return;
         setBusy('room-remove-member');
         setErr('');
         try { await rpc('room-remove-member', { id: roomId, memberId }); }
@@ -934,7 +934,7 @@ window.__ModuleLoader__.load({
         ),
         room.codeToolOn
           ? h('div', { style: { ...card, padding: '4px 12px', borderColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 55%, transparent)' } },
-              h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-state-error-primary)' } }, '⚠️ 本房间已开启命令执行：成员可用 ```shell 执行本机任意命令（完全权限）。'),
+              h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-state-error-primary)' } }, '⚠️ 本群聊已开启命令执行：成员可用 ```shell 执行本机任意命令（完全权限）。'),
             )
           : null,
         h('div', { style: { ...card, flexDirection: 'row', alignItems: 'center', gap: 10, padding: '7px 12px', flexWrap: 'wrap' } },
@@ -1022,8 +1022,8 @@ window.__ModuleLoader__.load({
         showRoles
           ? h('div', { style: { ...card, gap: 6 } },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-                h('span', { style: { fontWeight: 700, fontSize: 13 } }, '成员角色（每个房间独立）'),
-                h('span', { style: { ...muted, fontSize: 11 } }, '同一模型在不同房间可以扮演不同角色'),
+                h('span', { style: { fontWeight: 700, fontSize: 13 } }, '成员角色（每个群聊独立）'),
+                h('span', { style: { ...muted, fontSize: 11 } }, '同一模型在不同群聊可以扮演不同角色'),
               ),
               (room.memberList && room.memberList.length)
                 ? room.memberList.map((mb) => h('div', { key: mb.id, style: { display: 'flex', gap: 6, alignItems: 'flex-start' } },
@@ -1033,7 +1033,7 @@ window.__ModuleLoader__.load({
                       h('textarea', {
                         style: { ...inputStyle, minHeight: 30, resize: 'vertical', fontSize: 11 },
                         value: roleDraft[mb.id] ?? mb.role ?? '',
-                        placeholder: '该成员在本房间的人格/角色；留空则用成员全局人格',
+                        placeholder: '该成员在本群聊的人格/角色；留空则用成员全局人格',
                         onChange: (e) => setRoleDraft((d) => ({ ...d, [mb.id]: e.target.value })),
                       }),
                     ),
@@ -1136,7 +1136,7 @@ window.__ModuleLoader__.load({
 
     function ChatRoomApp() {
       const [openRoom, setOpenRoom] = React.useState(null);
-      // Agenteam 是整页应用：打开时收起 DSH 右侧面板，让主页/房间拿到全宽（不挤在窄列里）
+      // Agenteam 是整页应用：打开时收起 DSH 右侧面板，让主页/群聊拿到全宽（不挤在窄列里）
       React.useEffect(() => {
         try { if (layoutApi) layoutApi.closeRightbar(); } catch (e) { /* noop */ }
       }, []);

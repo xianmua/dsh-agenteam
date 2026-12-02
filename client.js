@@ -316,7 +316,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.62'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.63'),
               ),
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, '多 AI 成员组队 · 围绕问题讨论 · 自动产出结论'),
             ),
@@ -798,6 +798,12 @@ window.__ModuleLoader__.load({
         } catch (e) { setErr(`压缩失败：${String(e).slice(0, 80)}`); }
         setBusy('');
       };
+      // 锚点面板开关：展开时若还没设过锚点，直接进入编辑态，内容一步到位
+      const toggleAnchorCard = () => {
+        const next = !anchorCardOpen;
+        setAnchorCardOpen(next);
+        if (next && !(room?.anchor?.topic || (room?.anchor?.items || []).length)) openAnchorEdit();
+      };
       // 清空上下文：删除全部消息，只留一条系统说明
       const clearContext = async () => {
         setErr('');
@@ -899,18 +905,6 @@ window.__ModuleLoader__.load({
               style: { ...btnStyle, color: showRoles ? 'var(--dsw-alias-brand-primary)' : undefined },
               onClick: () => { setShowRoles(!showRoles); },
             }, showRoles ? '收起角色 ✕' : '⚙ 成员角色'),
-            err ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, err) : null,
-          ),
-          /* 按钮操作块：锚点 / 待办 / 执行命令 面板开关 */
-          h('div', { style: rowStyle, margin: 0 },
-            h('button', {
-              style: anchorCardOpen ? { ...miniBtn, color: 'var(--dsw-alias-brand-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent)' } : miniBtn,
-              onClick: () => setAnchorCardOpen(!anchorCardOpen),
-            }, `📍 锚点 ${anchorCardOpen ? '▾' : '▸'}`),
-            h('button', {
-              style: todosCardOpen ? { ...miniBtn, color: 'var(--dsw-alias-brand-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent)' } : miniBtn,
-              onClick: () => setTodosCardOpen(!todosCardOpen),
-            }, `✅ 待办 ${todosCardOpen ? '▾' : '▸'}`),
             h('button', {
               title: '危险开关：开启后成员可在回复里用 ```shell 代码块执行本机命令（完全权限）',
               style: room.codeToolOn
@@ -919,7 +913,7 @@ window.__ModuleLoader__.load({
               onClick: () => setRoomCodeTool(!room.codeToolOn),
             }, room.codeToolOn ? '⚡ 执行命令：开' : '⚡ 执行命令'),
             h('button', {
-              title: '手动压缩上下文：把早期消息折叠成纪要，只留最近若干条（每 25 轮也会自动压缩）',
+              title: '手动压缩上下文：把早期消息折叠成纪要，只留最近若干条（消息满 100 条也会自动压缩）',
               style: miniBtn,
               disabled: !!busy,
               onClick: compressNow,
@@ -930,20 +924,30 @@ window.__ModuleLoader__.load({
               disabled: !!busy,
               onClick: clearContext,
             }, busy === 'room-clear-context' ? '清空中…' : '🧹 清空'),
+            room.codeToolOn
+              ? h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-state-error-primary)' } }, '⚠️ 命令执行已开启（完全权限）')
+              : null,
+            err ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, err) : null,
+          ),
+          /* 按钮操作块：锚点 / 待办 面板开关 */
+          h('div', { style: rowStyle, margin: 0 },
+            h('button', {
+              style: anchorCardOpen ? { ...miniBtn, color: 'var(--dsw-alias-brand-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent)' } : miniBtn,
+              onClick: toggleAnchorCard,
+            }, `📍 锚点 ${anchorCardOpen ? '▾' : '▸'}`),
+            h('button', {
+              style: todosCardOpen ? { ...miniBtn, color: 'var(--dsw-alias-brand-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent)' } : miniBtn,
+              onClick: () => setTodosCardOpen(!todosCardOpen),
+            }, `✅ 待办 ${todosCardOpen ? '▾' : '▸'}`),
           ),
         ),
-        room.codeToolOn
-          ? h('div', { style: { ...card, padding: '4px 12px', borderColor: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 55%, transparent)' } },
-              h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-state-error-primary)' } }, '⚠️ 本群聊已开启命令执行：成员可用 ```shell 执行本机任意命令（完全权限）。'),
-            )
-          : null,
         h('div', { style: { ...card, flexDirection: 'row', alignItems: 'center', gap: 10, padding: '7px 12px', flexWrap: 'wrap' } },
           h('span', { style: { fontWeight: 700, fontSize: 12 } }, '📊 讨论状态'),
           room.running
             ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 12 } }, '● 进行中')
             : h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontSize: 12 } }, '● 已暂停'),
           room.round ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `第 ${room.round}/${room.maxRounds || 50} 轮`) : null,
-          h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `每 ${room.compressEvery || 25} 轮自动压缩`),
+          h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `每 ${room.compressAfter || 100} 条消息自动压缩`),
           h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `${room.modeLabel || '主持人'}模式`),
           room.moderator ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `主持：${room.moderator}`) : null,
           h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `消息 ${room.messageCount}`),

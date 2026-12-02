@@ -52,7 +52,7 @@ function normalize(raw) {
     moderatorEveryRounds: num(c.moderatorEveryRounds, 2, 1, 6),      // 每 N 轮主持人介入一次（0=关闭）
     moderatorMaxMessages: num(c.moderatorMaxMessages, 40, 10, 200),  // 主持人参考的最近消息条数
     maxRounds: num(c.maxRounds, 50, 1, 100),                          // 最多讨论轮数，到点自动收尾（0=不限；群聊级设置优先）
-    compressEveryRounds: num(c.compressEveryRounds, 25, 5, 100),      // 每 N 轮自动压缩一次上下文（减轻上下文负担）
+    compressAfterMsgs: num(c.compressAfterMsgs, 100, 30, 500),        // 消息满 N 条自动压缩一次上下文（比按轮数更贴合 token 水位）
     todoRetentionDays: num(c.todoRetentionDays, 30, 1, 3650),         // 已勾选待办的保留天数，超期自动清理（默认 30 天）
     // 危险开关：默认关闭。开启后成员回复里的 ```shell 代码块会被本机 shell 直接执行（完全权限）。
     enableCodeTool: Boolean(c.enableCodeTool),
@@ -273,9 +273,13 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
           // 无补充即跳过：不占用消息位，避免确认性发言刷屏（允许「本轮无补充/无补充/暂不补充/跳过/过」）
           if (/^[（(]?(本轮无补充|无补充|暂不补充|跳过|过)[)）]?[。！!.]?$/.test(trimmed)) {
             console.warn(`[${PLUGIN_ID}] ${ep.name} 本轮无补充，跳过。`);
+if(!store.members)store.members={};if(!store.members[ep.id])store.members[ep.id]={};
+store.members[ep.id].skipStreak=(store.members[ep.id].skipStreak||0)+1;
+if(store.members[ep.id].skipStreak>=3){appendMessage(room,{kind:'system',name:'系统',content:`${ep.name} 已连续${store.members[ep.id].skipStreak}轮无补充，暂停一轮后回归`});store.members[ep.id].skipStreak=0;continue;}
             continue;
           }
           appendMessage(room, { kind: 'model', name: ep.name, endpointId: ep.id, color: ep.color, content });
+if(store.members&&store.members[ep.id])store.members[ep.id].skipStreak=0;
           // 危险开关：开启后成员回复里的 ```shell 代码块会被本机 shell 执行（结果回填群聊）
           await runCodeFences(room, content, cfg, paths, store);
           if (/^\s*(讨论结束|结束讨论)\s*[。！!.]?\s*$/.test(content.slice(0, 40))) {
@@ -304,9 +308,9 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
         }
       }
     }
-    // 上下文自动压缩：每 compressEvery 轮压缩一次历史，减轻上下文负担
-    const compEvery = room.compressEvery || cfg.compressEveryRounds;
-    if (room.running && compEvery > 0 && round % compEvery === 0) {
+    // 上下文自动压缩：消息满 compressAfter 条即压缩一次历史，减轻上下文负担（比按轮数更贴合 token 水位）
+    const afterMsgs = room.compressAfter || cfg.compressAfterMsgs;
+    if (room.running && afterMsgs > 0 && (room.messages || []).length >= afterMsgs) {
       try {
         await compressRoom(room, cfg, paths, store);
       } catch (e) {
@@ -519,7 +523,7 @@ function roomSummary(r, store) {
     summarizing: Boolean(r.summarizing),
     round: r.round || 0,
     maxRounds: r.maxRounds || 50,
-    compressEvery: r.compressEvery || 25,
+    compressAfter: r.compressAfter || 100,
     codeToolOn: Boolean(r.codeToolOn ?? store?.codeToolOn),
     members,
     summarizer: summarizer ? summarizer.name : null,
@@ -673,7 +677,7 @@ function createRoom(store, p) {
     topic: clip(p.topic, 500),
     mode,
     maxRounds: Math.max(1, Math.min(100, Math.round(num(p.maxRounds, 50)))), // 每个群聊独立的轮次上限，最高 100
-    compressEvery: Math.max(1, Math.min(100, Math.round(num(p.compressEvery, 25)))), // 每 N 轮自动压缩上下文，默认 25
+    compressAfter: Math.max(30, Math.min(500, Math.round(num(p.compressAfter, 100)))), // 消息满 N 条自动压缩上下文，默认 100
     createdAt: new Date().toISOString(),
     memberIds,
     summarizerId,

@@ -27,7 +27,7 @@ import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
-const PLUGIN_VERSION = '0.6.20'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
+const PLUGIN_VERSION = '0.6.21'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -47,7 +47,7 @@ function normalize(raw) {
   const c = raw && typeof raw === 'object' ? raw : {};
   return {
     enabled: c.enabled !== false,
-    maxHistory: num(c.maxHistory, 40, 5, 200),      // 拼给模型看的最近消息条数
+    maxHistory: num(c.maxHistory, 80, 5, 200),      // 拼给模型看的最近消息条数
     turnDelayMs: num(c.turnDelayMs, 600, 0, 10000), // 每两个成员发言之间的间隔
     requestTimeoutMs: num(c.requestTimeoutMs, 90000, 5000, 300000),
     replyHint: num(c.replyHint, 200, 30, 800),      // 人设里建议的回复字数上限
@@ -55,7 +55,7 @@ function normalize(raw) {
     moderatorEveryRounds: num(c.moderatorEveryRounds, 2, 1, 6),      // 每 N 轮主持人介入一次（0=关闭）
     moderatorMaxMessages: num(c.moderatorMaxMessages, 40, 10, 200),  // 主持人参考的最近消息条数
     maxRounds: num(c.maxRounds, 50, 1, 100),                          // 最多讨论轮数，到点自动收尾（0=不限；群聊级设置优先）
-    compressAfterMsgs: num(c.compressAfterMsgs, 100, 30, 500),        // 消息满 N 条自动压缩一次上下文（比按轮数更贴合 token 水位）
+    compressAfterMsgs: num(c.compressAfterMsgs, 150, 30, 500),        // 消息满 N 条自动压缩一次上下文（比按轮数更贴合 token 水位）
     todoRetentionDays: num(c.todoRetentionDays, 30, 1, 3650),         // 已勾选待办的保留天数，超期自动清理（默认 30 天）
     // 危险开关：默认关闭。开启后成员回复里的 ```shell 代码块会被本机 shell 直接执行（完全权限）。
     enableCodeTool: Boolean(c.enableCodeTool),
@@ -225,9 +225,17 @@ function buildPersona(ep, room, cfg, store) {
     : `你是「${ep.name}」（模型 ${ep.model}），正在参与多模型群聊「${room.title}」，主题：${topic}。${hint}`;
 }
 
-/** 把群聊转录折叠成给模型的 messages（系统人设 + 最近 maxHistory 条发言）。 */
+/** 把群聊转录折叠成给模型的 messages（系统人设 + 既定决策 + 最近 maxHistory 条发言）。 */
 function buildMessages(ep, room, cfg, store) {
   const messages = [{ role: 'system', content: buildPersona(ep, room, cfg, store) }];
+  // 决策记忆注入：把此前已固化的共识直接摆在模型面前，而不是让模型自己翻聊天记录
+  const decs = (room.decisions || []).slice(-10);
+  if (decs.length) {
+    messages.push({
+      role: 'system',
+      content: `【既定决策（此前已达成的共识，须遵守，不要推翻或重提争议）】\n${decs.map((d, i) => `${i + 1}. ${d}`).join('\n')}`,
+    });
+  }
   const tail = room.messages.slice(-cfg.maxHistory);
   for (const m of tail) {
     if (m.kind === 'system') {
@@ -389,6 +397,28 @@ const MODERATOR_SYSTEM = `你是这场多模型讨论的会议主持人。请通
 
 const MODERATOR_COLOR = '#c065f0';
 
+/* 决策记忆：从主持纪要/讨论总结中提取"已定论"内容，固化到 room.decisions，
+ * 每轮发言前作为【既定决策】注入上下文头部，避免成员遗忘早前决定。 */
+const DECISION_MARK = /决定|采纳|达成共识|一致同意|拍板|定案|确定为|正式启用|结论[:：]/;
+const DECISION_SKIP = /共识与分歧|结论与方案|各方观点|讨论背景|遗留问题|收尾请示|请指示/;
+function recordDecisions(room, text) {
+  if (!text || typeof text !== 'string') return;
+  if (!room.decisions) room.decisions = [];
+  const lines = String(text)
+    .split('\n')
+    .map((l) => l.replace(/^[-*#\d.\s]+/, '').replace(/^【[^】]*】\s*/, '').trim())
+    .filter((l) => l.length >= 6 && l.length <= 160 && DECISION_MARK.test(l) && !DECISION_SKIP.test(l));
+  for (const raw of lines) {
+    const d = raw.replace(/^[：:]\s*/, '').trim();
+    if (!d || d.length < 6) continue;
+    const dup = room.decisions.some((x) => x.includes(d.slice(0, 12)) || d.includes(x.slice(0, 12)));
+    if (!dup) {
+      room.decisions.push(d);
+      if (room.decisions.length > 30) room.decisions = room.decisions.slice(-30);
+    }
+  }
+}
+
 /** 主持/总结模型：创建群聊时选定「主持 / 总结」同一个端点，缺省取第一个成员。 */
 function moderatorEndpoint(store, room) {
   return (room.summarizerId && store.endpoints.find((e) => e.id === room.summarizerId))
@@ -408,6 +438,7 @@ async function moderatorTurn(cfg, paths, store, room) {
     { role: 'user', content: `讨论记录（节选）：\n\n${transcript}` },
   ], cfg);
   appendMessage(room, { kind: 'moderator', name: '主持人', endpointId: ep.id, color: MODERATOR_COLOR, content });
+  recordDecisions(room, content); // 主持纪要里的定论 → 决策记忆
   persist(paths.dataDir);
   return /可以收尾/.test(content.slice(0, 120));
 }
@@ -523,6 +554,7 @@ async function summarizeRoom(cfg, paths, store, room) {
     } else {
       appendMessage(room, { kind: 'summary', name: '讨论总结', endpointId: ep.id, color: ep.color, content });
     }
+    recordDecisions(room, content); // 讨论总结里的"结论：xxx" → 决策记忆
     // 自动汇总待办卡片：从讨论中抽取可落地的下一步动作（失败不影响总结）
     let todos = [];
     try {
@@ -1123,7 +1155,17 @@ function registerClientRpc(ctx, cfg, paths, store) {
             result = { ok: true, room: roomSummary(room, store) };
             break;
           }
-          case 'room-update-anchor': {
+          
+
+          case 'room-update-topic': {
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('group not found');
+            room.topic = clip(String(p.topic || ''), 500);
+            persist(paths.dataDir);
+            result = { ok: true, room: roomSummary(room, store) };
+            break;
+          }
+case 'room-update-anchor': {
             // 会前锚点：议题 + 下一步动作清单（可勾选）
             const room = store.rooms.find((r) => r.id === p.id);
             if (!room) throw new Error('群聊不存在');

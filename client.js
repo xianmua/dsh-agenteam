@@ -95,12 +95,13 @@ window.__ModuleLoader__.load({
 
     /* ------------------------------------------------------ agent editor */
 
-    function AgentEditor({ draft, editing, testing, onChange, onSave, onCancel, onTest, msg }) {
+    function AgentEditor({ draft, editing, testing, addKind, onChange, onSave, onCancel, onTest, msg }) {
       const set = (k) => (e) => onChange(k, e.target.value);
+      const roleMode = addKind === 'role';
       return h('div', { style: { ...card, gap: 8 } },
         h('div', { style: rowStyle, margin: 0 },
-          h('span', { style: { fontWeight: 700, fontSize: 13 } }, editing ? `编辑 Agent：${editing}` : '添加 Agent'),
-          h('span', { style: muted }, editing ? '修改后保存即生效' : '配置一个新的 AI 成员'),
+          h('span', { style: { fontWeight: 700, fontSize: 13 } }, editing ? (editing && (draft.persona ? '编辑角色' : '编辑成员')) : (roleMode ? '创建角色' : '添加成员')),
+          h('span', { style: muted }, editing ? '修改后保存即生效' : (roleMode ? '角色=带人设的成员，可被创建和删除' : '成员=大模型连接，人格可留空')),
         ),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0 12px' } },
           h(Field, { label: '名称' }, h('input', { style: inputStyle, value: draft.name, placeholder: '如 辩论家·小深', onChange: set('name') })),
@@ -110,7 +111,7 @@ window.__ModuleLoader__.load({
           h(Field, { label: '温度 0-2' }, h('input', { style: { ...inputStyle, maxWidth: 90, flex: 'none' }, type: 'number', step: 0.1, min: 0, max: 2, value: draft.temperature, onChange: set('temperature') })),
           h(Field, { label: '颜色' }, h('input', { style: { ...inputStyle, maxWidth: 44, flex: 'none', padding: 1 }, type: 'color', value: draft.color, onChange: set('color') })),
         ),
-        h(Field, { label: '人格 Prompt', wide: true },
+        h(Field, { label: roleMode ? '人格 Prompt（角色必填）' : '人格 Prompt（可选，留空=纯模型成员）', wide: true },
           h('textarea', {
             style: { ...inputStyle, minHeight: 56, resize: 'vertical', width: '100%' },
             value: draft.persona,
@@ -134,6 +135,7 @@ window.__ModuleLoader__.load({
       const [expanded, setExpanded] = React.useState(false);
       const [editingId, setEditingId] = React.useState(null);
       const [adding, setAdding] = React.useState(false);
+      const [addKind, setAddKind] = React.useState('model');
       const [draft, setDraft] = React.useState({ name: '', baseUrl: '', apiKey: '', model: '', persona: '', temperature: 0.7, color: '#4f8cff' });
       const [testing, setTesting] = React.useState(null);
       const [importing, setImporting] = React.useState(false);
@@ -180,10 +182,17 @@ window.__ModuleLoader__.load({
         });
         setMsg('');
       };
-      const beginAdd = () => {
+      const beginAdd = (kind = 'model') => {
         setAdding(true);
         setEditingId(null);
-        setDraft({ name: '', baseUrl: '', apiKey: '', model: '', persona: '', temperature: 0.7, color: '#4f8cff' });
+        setAddKind(kind);
+        // 角色复用第一个大模型的连接信息（与一键建队一致）；成员则从空开始
+        const first = (state.endpoints || []).find((e) => !isRole(e));
+        setDraft({
+          name: '', baseUrl: first?.baseUrl || '', apiKey: '', model: first?.model || '',
+          persona: kind === 'role' ? '你是「新角色」，一位有自己立场和说话风格的 AI。发言简洁、逻辑清晰。' : '',
+          temperature: 0.7, color: '#4f8cff',
+        });
         setMsg('');
       };
       const saveAgent = async () => {
@@ -191,6 +200,11 @@ window.__ModuleLoader__.load({
         if (editingId) {
           body.id = editingId;
           if (!body.apiKey) delete body.apiKey;
+        }
+        // 角色必须有人格；成员（大模型）人格可留空
+        if (!editingId && addKind === 'role' && !(draft.persona || '').trim()) {
+          setMsg('角色必须填写人格 Prompt');
+          return;
         }
         try {
           const r = await rpc('endpoint-save', body);
@@ -307,7 +321,58 @@ window.__ModuleLoader__.load({
       const presets = state.presets || [];
       const COLS = 3;
       const VISIBLE = COLS * 2;
-      const shown = expanded ? eps : eps.slice(0, VISIBLE);
+      // 成员=大模型（无人格）；角色=带人设，可创建可删除
+      const isRole = (e) => e.kind === 'role' || Boolean(e.persona);
+      const memberEps = eps.filter((e) => !isRole(e));
+      const roleEps = eps.filter((e) => isRole(e));
+      const shownMembers = expanded ? memberEps : memberEps.slice(0, VISIBLE);
+      const shownRoles = expanded ? roleEps : roleEps.slice(0, VISIBLE);
+      const renderEpCard = (ep) => h('div', {
+        key: ep.id,
+        style: {
+          ...card, gap: 4, padding: '8px 10px', minHeight: 66,
+          display: 'flex', flexDirection: 'row', alignItems: 'center',
+        },
+      },
+        h(Avatar, { color: ep.color, name: ep.name, size: 28 }),
+        h('div', { style: { flex: 1, minWidth: 0 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 } },
+            h('span', { style: { fontWeight: 700, fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, ep.name),
+            isRole(ep)
+              ? h('span', { style: { fontSize: 9, lineHeight: '14px', padding: '0 5px', borderRadius: 999, border: '1px solid var(--dsw-alias-state-warn-primary)', color: 'var(--dsw-alias-state-warn-primary)', flexShrink: 0 } }, '角色')
+              : null,
+            h(ModelBadge, { model: ep.model }),
+          ),
+          h('div', { style: { ...muted, fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 2 } },
+            ep.persona || '（未配置人格）',
+          ),
+        ),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, flexShrink: 0 } },
+          h('div', { style: { display: 'flex', gap: 4 } },
+            h('button', { style: miniBtn, onClick: () => beginEdit(ep) }, '编辑'),
+            h('button', { style: { ...miniBtn, color: 'var(--dsw-alias-state-error-primary)' }, onClick: () => deleteAgent(ep.id) }, '删除'),
+          ),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'flex-end' } },
+            ep.hasKey
+              ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 10 } }, '● 已配置')
+              : h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontSize: 10 } }, '● 无 key'),
+          ),
+        ),
+      );
+      const addTile = (kind, label) => h('button', {
+        type: 'button',
+        onClick: () => beginAdd(kind),
+        style: {
+          ...card, gap: 6, minHeight: 66,
+          borderStyle: 'dashed',
+          background: 'transparent', cursor: 'pointer',
+          alignItems: 'center', justifyContent: 'center',
+          color: 'var(--dsw-alias-label-secondary)', fontSize: 12,
+        },
+      }, h('span', { style: { fontSize: 18, lineHeight: 1 } }, '+'), h('span', {}, label));
+      const moreBtn = (list) => list.length > VISIBLE
+        ? h('button', { type: 'button', onClick: () => setExpanded(!expanded), style: { ...miniBtn, fontWeight: 600 } }, expanded ? '收起 ↑' : `更多 ›（还有 ${list.length - VISIBLE} 位）`)
+        : null;
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, padding: '12px 16px 20px', flex: 1, minHeight: 0, height: 'calc(100vh - var(--dsh-frame-top-clearance, 0px))', maxHeight: 'calc(100vh - var(--dsh-frame-top-clearance, 0px))', boxSizing: 'border-box', overflowY: 'auto' } },
         /* 品牌头 */
@@ -330,7 +395,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.68'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.69'),
                 state.serverVersion === '0.6.7'
                   ? h('span', { title: '服务端已加载新版（重启成功）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-success-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, '服务端 ✓')
                   : h('span', { title: '服务端还是旧代码：请重启 DSH（F5 只刷新页面，不重载插件）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-error-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, state.serverVersion ? `服务端旧版（${state.serverVersion}）⚠ 重启` : '服务端未响应 ⚠'),
@@ -422,7 +487,7 @@ window.__ModuleLoader__.load({
             },
             h('div', { style: { ...card, gap: 8, maxWidth: 720, width: '100%', maxHeight: 'calc(100vh - 40px)', overflowY: 'auto' } },
               h('div', { style: { ...rowStyle, margin: 0, justifyContent: 'space-between' } },
-                h('span', { style: { fontWeight: 700, fontSize: 15 } }, `管理成员（${eps.length}）`),
+                h('span', { style: { fontWeight: 700, fontSize: 15 } }, `成员与角色（${eps.length}）`),
                 h('div', { style: { display: 'flex', gap: 5, alignItems: 'center' } },
                   h('button', {
                     type: 'button',
@@ -436,66 +501,30 @@ window.__ModuleLoader__.load({
                 ),
               ),
               (adding || editingId) ? h(AgentEditor, {
-                draft, editing: editingId, testing, msg,
+                draft, editing: editingId, testing, msg, addKind,
                 onChange: setDraftField,
                 onSave: saveAgent,
                 onCancel: () => { setEditingId(null); setAdding(false); setMsg(''); },
                 onTest: testAgent,
               }) : null,
-              h('div', {
-                style: { display: 'grid', gridTemplateColumns: `repeat(${COLS}, minmax(0, 1fr))`, gap: 8 },
-              },
-                shown.map((ep) => h('div', {
-                  key: ep.id,
-                  style: {
-                    ...card, gap: 4, padding: '8px 10px', minHeight: 66,
-                    display: 'flex', flexDirection: 'row', alignItems: 'center',
-                  },
-                },
-                  h(Avatar, { color: ep.color, name: ep.name, size: 28 }),
-                  h('div', { style: { flex: 1, minWidth: 0 } },
-                    h('div', { style: { display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 } },
-                      h('span', { style: { fontWeight: 700, fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, ep.name),
-                      ep.kind === 'role' || ep.persona
-                        ? h('span', { style: { fontSize: 9, lineHeight: '14px', padding: '0 5px', borderRadius: 999, border: '1px solid var(--dsw-alias-state-warn-primary)', color: 'var(--dsw-alias-state-warn-primary)', flexShrink: 0 } }, '角色')
-                        : null,
-                      h(ModelBadge, { model: ep.model }),
-                    ),
-                    h('div', { style: { ...muted, fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 2 } },
-                      ep.persona || '（未配置人格）',
-                    ),
-                  ),
-                  h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, flexShrink: 0 } },
-                    h('div', { style: { display: 'flex', gap: 4 } },
-                      h('button', { style: miniBtn, onClick: () => beginEdit(ep) }, '编辑'),
-                      h('button', { style: { ...miniBtn, color: 'var(--dsw-alias-state-error-primary)' }, onClick: () => deleteAgent(ep.id) }, '删除'),
-                    ),
-                    h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, justifyContent: 'flex-end' } },
-                      ep.hasKey
-                        ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 10 } }, '● 已配置')
-                        : h('span', { style: { color: 'var(--dsw-alias-state-warn-primary)', fontSize: 10 } }, '● 无 key'),
-                    ),
-                  ),
-                )),
-                h('button', {
-                  type: 'button', onClick: beginAdd,
-                  style: {
-                    ...card, gap: 6, minHeight: 66,
-                    borderStyle: 'dashed',
-                    background: 'transparent', cursor: 'pointer',
-                    alignItems: 'center', justifyContent: 'center',
-                    color: 'var(--dsw-alias-label-secondary)', fontSize: 12,
-                  },
-                }, h('span', { style: { fontSize: 18, lineHeight: 1 } }, '+'), h('span', {}, '添加 Agent')),
+              /* 分区一：成员（大模型，无人格） */
+              h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 } },
+                h('span', { style: { fontWeight: 700, fontSize: 13 } }, `成员（大模型）${memberEps.length ? ` · ${memberEps.length}` : ''}`),
+                moreBtn(memberEps),
               ),
-              eps.length > VISIBLE
-                ? h('div', { style: { display: 'flex', justifyContent: 'center' } },
-                    h('button', {
-                      type: 'button', onClick: () => setExpanded(!expanded),
-                      style: { ...miniBtn, fontWeight: 600 },
-                    }, expanded ? '收起 ↑' : `更多 ›（还有 ${eps.length - VISIBLE} 位）`),
-                  )
-                : null,
+              h('div', { style: { display: 'grid', gridTemplateColumns: `repeat(${COLS}, minmax(0, 1fr))`, gap: 8 } },
+                shownMembers.map(renderEpCard),
+                addTile('model', '添加成员'),
+              ),
+              /* 分区二：角色（带人设，可创建/删除） */
+              h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 } },
+                h('span', { style: { fontWeight: 700, fontSize: 13 } }, `角色（带人设）${roleEps.length ? ` · ${roleEps.length}` : ''}`),
+                moreBtn(roleEps),
+              ),
+              h('div', { style: { display: 'grid', gridTemplateColumns: `repeat(${COLS}, minmax(0, 1fr))`, gap: 8 } },
+                shownRoles.map(renderEpCard),
+                addTile('role', '创建角色'),
+              ),
             ),
           )
           : null,

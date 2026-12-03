@@ -393,7 +393,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.70'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.71'),
                 state.serverVersion === '0.6.7'
                   ? h('span', { title: '服务端已加载新版（重启成功）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-success-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, '服务端 ✓')
                   : h('span', { title: '服务端还是旧代码：请重启 DSH（F5 只刷新页面，不重载插件）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-error-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, state.serverVersion ? `服务端旧版（${state.serverVersion}）⚠ 重启` : '服务端未响应 ⚠'),
@@ -624,34 +624,6 @@ window.__ModuleLoader__.load({
                     : null,
                 ),
               ),
-              h(Field, { label: '本群聊角色（每个群聊独立）', wide: true },
-                (() => {
-                  const modelMembers = roomDraft.memberIds
-                    .map((id) => (state.endpoints || []).find((e) => e.id === id))
-                    .filter(Boolean)
-                    .map((e) => ({ id: e.id, name: e.name, color: e.color, persona: e.persona || '' }));
-                  const members = [
-                    ...modelMembers,
-                    ...roomDraft.extraRoles,
-                  ];
-                  return members.length
-                    ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-                        members.map((m) => h('div', { key: m.id, style: { display: 'flex', gap: 6, alignItems: 'flex-start' } },
-                          h(Avatar, { color: m.color, name: m.name, size: 20 }),
-                          h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 } },
-                            h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, `${m.name} · 在此群聊扮演的角色`),
-                            h('textarea', {
-                              style: { ...inputStyle, minHeight: 30, resize: 'vertical', fontSize: 11 },
-                              value: roomDraft.roles[m.id] ?? m.persona ?? '',
-                              placeholder: '该成员在本群聊的人格/角色，每个群聊可以不同',
-                              onChange: (e) => setRoomDraft({ ...roomDraft, roles: { ...roomDraft.roles, [m.id]: e.target.value } }),
-                            }),
-                          ),
-                        )),
-                      )
-                    : h('span', { style: muted }, '先在上方勾选要加入的大模型或添加角色，可在这里为每个成员单独配置本群聊的角色/人格。')
-                })(),
-              ),
               h(Field, { label: '模式', wide: true },
                 h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
                   h('select', {
@@ -713,6 +685,8 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState('');
       const [text, setText] = React.useState('');
       const [copiedId, setCopiedId] = React.useState(null);
+      const [showRoles, setShowRoles] = React.useState(false);
+      const [roleDraft, setRoleDraft] = React.useState({});
       // 折叠：已完成项默认收进一行（关掉即视为收尾，防止撑爆定长状态卡）
       const [todosDoneOpen, setTodosDoneOpen] = React.useState(false);
       const [todosCardOpen, setTodosCardOpen] = React.useState(false);  // 待办面板由头部按钮开关
@@ -800,6 +774,16 @@ window.__ModuleLoader__.load({
         catch (e) { setErr(String(e).slice(0, 80)); }
         setBusy('');
       };
+      const saveRoles = async () => {
+        setBusy('room-update-roles');
+        setErr('');
+        try {
+          const r = await rpc('room-update-roles', { id: roomId, roles: roleDraft });
+          setRoom(r.room);
+          setShowRoles(false);
+        } catch (e) { setErr(String(e).slice(0, 80)); }
+        setBusy('');
+      };
       // 群聊级危险开关：只对本群聊成员生效（允许执行本机命令）
       const setRoomCodeTool = async (on) => {
         setErr('');
@@ -834,6 +818,14 @@ window.__ModuleLoader__.load({
         setBusy('room-check-item');
         setErr('');
         try { await rpc('room-check-item', { id: roomId, list, itemId, done }); }
+        catch (e) { setErr(String(e).slice(0, 80)); }
+        setBusy('');
+      };
+      const removeMember = async (memberId) => {
+        if (!window.confirm('将该角色成员移出本群聊？（角色本身保留，之后可再加回）')) return;
+        setBusy('room-remove-member');
+        setErr('');
+        try { await rpc('room-remove-member', { id: roomId, memberId }); }
         catch (e) { setErr(String(e).slice(0, 80)); }
         setBusy('');
       };
@@ -894,6 +886,10 @@ window.__ModuleLoader__.load({
               disabled: !!busy,
               onClick: () => act(room.running ? 'discuss-stop' : 'discuss-start'),
             }, busy ? '处理中…' : room.running ? '⏹ 停止讨论' : '▶ 开始讨论'),
+            h('button', {
+              style: { ...btnStyle, color: showRoles ? 'var(--dsw-alias-brand-primary)' : undefined },
+              onClick: () => { setShowRoles(!showRoles); },
+            }, showRoles ? '收起角色 ✕' : '⚙ 成员角色'),
             h('select', {
               title: '成员权限：仅聊天（默认）=不执行命令；完全权限=成员可用 ```shell 在本机执行任意命令（危险）',
               value: room.codeToolOn ? 'full' : 'chat',
@@ -967,6 +963,38 @@ window.__ModuleLoader__.load({
                           h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))' } }, '已归档'),
                         ))
                       : null,
+              ),
+            )
+          : null,
+        showRoles
+          ? h('div', { style: { ...card, gap: 6 } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                h('span', { style: { fontWeight: 700, fontSize: 13 } }, '成员角色（每个群聊独立）'),
+                h('span', { style: { ...muted, fontSize: 11 } }, '同一模型在不同群聊可以扮演不同角色'),
+              ),
+              (room.memberList && room.memberList.length)
+                ? room.memberList.map((mb) => h('div', { key: mb.id, style: { display: 'flex', gap: 6, alignItems: 'flex-start' } },
+                    h(Avatar, { color: mb.color, name: mb.name, size: 22 }),
+                    h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 } },
+                      h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, mb.name),
+                      h('textarea', {
+                        style: { ...inputStyle, minHeight: 30, resize: 'vertical', fontSize: 11 },
+                        value: roleDraft[mb.id] ?? mb.role ?? '',
+                        placeholder: '该成员在本群聊的人格/角色；留空则用成员全局人格',
+                        onChange: (e) => setRoleDraft((d) => ({ ...d, [mb.id]: e.target.value })),
+                      }),
+                    ),
+                    mb.kind === 'role'
+                      ? h('button', {
+                          style: { ...miniBtn, flexShrink: 0, color: 'var(--dsw-alias-state-error-primary)', marginTop: 4 },
+                          disabled: !!busy,
+                          onClick: () => removeMember(mb.id),
+                        }, '移出')
+                      : null,
+                  ))
+                : h('span', { style: muted }, '（无成员）'),
+              h('div', { style: { display: 'flex', gap: 6 } },
+                h('button', { style: primaryBtn, disabled: !!busy, onClick: saveRoles }, busy === 'room-update-roles' ? '保存中…' : '保存角色'),
               ),
             )
           : null,

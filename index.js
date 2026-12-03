@@ -27,7 +27,7 @@ import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
-const PLUGIN_VERSION = '0.6.21'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
+const PLUGIN_VERSION = '0.6.22'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -59,6 +59,7 @@ function normalize(raw) {
     todoRetentionDays: num(c.todoRetentionDays, 30, 1, 3650),         // 已勾选待办的保留天数，超期自动清理（默认 30 天）
     // 危险开关：默认关闭。开启后成员回复里的 ```shell 代码块会被本机 shell 直接执行（完全权限）。
     enableCodeTool: Boolean(c.enableCodeTool),
+    enableMemberTools: Boolean(c.enableMemberTools),
     codeToolTimeoutMs: num(c.codeToolTimeoutMs, 30000, 3000, 300000),
   };
 }
@@ -172,6 +173,122 @@ async function runCodeFences(room, content, cfg, paths, store, memberName) {
   }
 }
 
+/* 成员只读工具（v0.82）：```tool {"tool":"ls","path":"目录"} ``` JSON 围栏。
+ * 可选：ls 列目录 / read_file 读文件 / grep 搜文本 / web_fetch 抓网页（只读）；
+ * write_file 需"完全权限"（codeToolOn）且仅限写入根目录内（AGENTEAM_WRITE_ROOT，默认 DSH 数据根）。 */
+const TOOL_WRITE_ROOT = process.env.AGENTEAM_WRITE_ROOT
+  || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+async function runMemberTool(tool, spec, allowWrite) {
+  switch (tool) {
+    case 'ls': {
+      const dir = String(spec.path || '.');
+      const st = fs.statSync(dir, { throwIfNoEntry: false });
+      if (!st) return `❌ 路径不存在：${dir}`;
+      if (!st.isDirectory()) return `❌ 不是目录（用 read_file 读文件）：${dir}`;
+      return fs.readdirSync(dir, { withFileTypes: true })
+        .sort((a, b) => (a.isDirectory() === b.isDirectory() ? (a.name < b.name ? -1 : 1) : (a.isDirectory() ? -1 : 1)))
+        .slice(0, 100)
+        .map((d) => {
+          let extra = '';
+          try { if (!d.isDirectory()) { const s = fs.statSync(path.join(dir, d.name)); extra = ` (${s.size}B)`; } } catch { /* ignore */ }
+          return `${d.isDirectory() ? '📁' : '📄'} ${d.name}${extra}`;
+        })
+        .join('\n');
+    }
+    case 'read_file': {
+      const p = String(spec.path || '');
+      if (!p) return '❌ 需要 path 参数';
+      const st = fs.statSync(p, { throwIfNoEntry: false });
+      if (!st) return `❌ 文件不存在：${p}`;
+      if (st.isDirectory()) return `❌ 是目录（用 ls 列目录）：${p}`;
+      const raw = fs.readFileSync(p);
+      if (raw.includes(0)) return '❌ 二进制文件，跳过';
+      let txt = raw.toString('utf8');
+      const off = Math.max(0, Number(spec.offset) || 0);
+      txt = txt.slice(off, off + 6000);
+      return `${p}（${st.size} 字节${off ? `，offset=${off}` : ''}）\n${txt}${txt.length >= 6000 ? '\n…（已截断，可用 offset 翻页）' : ''}`;
+    }
+    case 'grep': {
+      const pat = String(spec.pattern || '');
+      const root = String(spec.path || '.');
+      if (!pat) return '❌ 需要 pattern 参数';
+      let re; try { re = new RegExp(pat); } catch { return `❌ 正则无效：${pat}`; }
+      const hits = [];
+      const walk = (dir, depth) => {
+        if (depth > 4 || hits.length >= 80) return;
+        let entries = [];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const e of entries) {
+          if (e.name === 'node_modules' || e.name.startsWith('.')) continue;
+          const full = path.join(dir, e.name);
+          if (e.isDirectory()) { walk(full, depth + 1); continue; }
+          if (!/\.(js|ts|json|md|yml|yaml)$/.test(e.name)) continue;
+          try {
+            const lines = fs.readFileSync(full, 'utf8').split('\n');
+            for (let i = 0; i < lines.length; i++) {
+              if (re.test(lines[i])) { hits.push(`${full}:${i + 1}: ${lines[i].trim().slice(0, 120)}`); if (hits.length >= 80) break; }
+            }
+          } catch { /* ignore */ }
+          if (hits.length >= 80) break;
+        }
+      };
+      walk(root, 0);
+      return hits.length ? hits.join('\n') : `（无匹配）pattern=${pat} @ ${root}`;
+    }
+    case 'web_fetch': {
+      const url = String(spec.url || '');
+      if (!/^https?:\/\//i.test(url)) return '❌ 仅支持 http/https URL';
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 10000);
+      try {
+        const res = await fetch(url, { signal: ctl.signal, redirect: 'follow', headers: { 'user-agent': 'dsh-agenteam/0.6.22' } });
+        const text = await res.text();
+        return `[${res.status}] ${url}\n${text.replace(/\s+/g, ' ').trim().slice(0, 6000)}${text.length > 6000 ? '\n…（已截断）' : ''}`;
+      } finally { clearTimeout(timer); }
+    }
+    case 'write_file': {
+      if (!allowWrite) return '❌ write_file 需要开启「完全权限」（⚡）';
+      const p = String(spec.path || '');
+      if (!p) return '❌ 需要 path 参数';
+      const abs = path.resolve(p);
+      if (!(abs.startsWith(TOOL_WRITE_ROOT + path.sep) || abs === TOOL_WRITE_ROOT)) return `❌ 只允许写入根目录内：${TOOL_WRITE_ROOT}`;
+      const content = String(spec.content ?? '');
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content);
+      return `✅ 已写入 ${abs}（${Buffer.byteLength(content)} 字节）`;
+    }
+    default:
+      return `❌ 未知工具：${tool}（可选：ls / read_file / grep / web_fetch / write_file）`;
+  }
+}
+
+async function runToolFences(room, content, cfg, paths, store, memberName) {
+  const toolsOn = Boolean(room?.toolOn ?? store?.toolOn ?? cfg.enableMemberTools)
+    || Boolean(room?.codeToolOn ?? store?.codeToolOn ?? cfg.enableCodeTool);
+  if (!toolsOn) return;
+  const allowWrite = Boolean(room?.codeToolOn ?? store?.codeToolOn ?? cfg.enableCodeTool);
+  const re = /```tool\s*\n([\s\S]*?)```/g;
+  let m = null;
+  let n = 0;
+  while ((m = re.exec(content)) && n < 3) {
+    let spec;
+    try { spec = JSON.parse(String(m[1] || '').trim()); } catch { continue; }
+    const tool = String(spec.tool || '').trim();
+    if (!tool) continue;
+    n += 1;
+    appendMessage(room, { kind: 'system', name: '旁白', content: `⚙ ${memberName || '成员'} 工作中…` });
+    let out;
+    try { out = await runMemberTool(tool, spec, allowWrite); }
+    catch (e) { out = `⚠️ 执行失败：${clip(String(e?.message ?? e), 200)}`; }
+    appendMessage(room, {
+      kind: 'system', name: '工具',
+      content: `🔧 ${tool} ${clip(JSON.stringify(spec), 300)}\n${clip(out, 6500)}`,
+    });
+    persist(paths.dataDir);
+  }
+}
+
 /* 上下文压缩：把较早的消息折叠成一份纪要（优先用总结者模型生成，失败则朴素归档），
  * 只保留最近 KEEP_N 条原始消息 + 一条【压缩】系统消息。自动（每 N 轮）与手动按钮共用。 */
 const COMPRESS_KEEP = 16; // 压缩后保留的原始消息条数
@@ -219,6 +336,9 @@ function buildPersona(ep, room, cfg, store) {
     '若你本轮没有新的补充（观点与他人一致、无异议等），只需回复「本轮无补充」，不要重复他人观点。' +
     (Boolean(room?.codeToolOn ?? store?.codeToolOn ?? cfg.enableCodeTool)
       ? '【命令执行已开启】你可以在回复末尾用 ```shell 代码块包裹要在本机执行的命令（最多 3 条），系统会执行并把输出发回群聊；只有必要时才用。'
+      : '') +
+    (Boolean(room?.toolOn ?? store?.toolOn ?? cfg.enableMemberTools)
+      ? '【成员工具已开启】你可以在回复末尾用 ```tool 代码块调用只读工具（最多 3 个，JSON 格式 {"tool":"ls","path":"目录"}）：ls 列目录 / read_file 读文件 / grep 搜文本 / web_fetch 抓网页；只有需要核实时才用。'
       : '');
   return base
     ? `${base}\n\n你正在参与多模型群聊「${room.title}」，主题：${topic}。${hint}`
@@ -320,6 +440,8 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
           if (store.members && store.members[ep.id]) store.members[ep.id].skipStreak = 0;
           // 危险开关：开启后成员回复里的 ```shell 代码块会被本机 shell 执行（结果回填群聊）
           await runCodeFences(room, content, cfg, paths, store, ep.name);
+          // 成员只读工具：```tool JSON 围栏（ls/read_file/grep/web_fetch；write_file 需完全权限）
+          await runToolFences(room, content, cfg, paths, store, ep.name);
           // 收尾信号：任何成员说"同意收尾/可以收尾/就到这里"等，当场停止讨论（不必等主持人）
           if (/同意收尾|可以收尾|收尾吧|就到这里|就这样吧|差不多了|没(有)?其他(要)?说的?|讨论结束|结束讨论/.test(content)) {
             room.running = false;
@@ -599,6 +721,7 @@ function roomSummary(r, store) {
     maxRounds: r.maxRounds || 50,
     compressAfter: r.compressAfter || 100,
     codeToolOn: Boolean(r.codeToolOn ?? store?.codeToolOn),
+    toolOn: Boolean(r.toolOn ?? store?.toolOn),
     members,
     summarizer: summarizer ? summarizer.name : null,
     moderator: summarizer ? summarizer.name : null, // 主持与总结同一个模型
@@ -915,6 +1038,17 @@ function registerClientRpc(ctx, cfg, paths, store) {
             room.codeToolOn = Boolean(p.on);
             persist(paths.dataDir);
             result = { ok: true, codeToolOn: room.codeToolOn };
+            break;
+          }
+          case 'room-set-tool-mode': {
+            // 群聊级成员权限三档：chat=仅聊天 / tools=只读工具 / full=完全权限（命令+写文件）
+            const room = store.rooms.find((r) => r.id === p.id);
+            if (!room) throw new Error('群聊不存在');
+            const mode = String(p.mode || 'chat');
+            room.codeToolOn = mode === 'full';
+            room.toolOn = mode === 'full' || mode === 'tools';
+            persist(paths.dataDir);
+            result = { ok: true, codeToolOn: room.codeToolOn, toolOn: room.toolOn };
             break;
           }
           case 'room-clear-context': {

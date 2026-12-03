@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     // 与服务端 PLUGIN_VERSION 保持一致：首页徽标据此判断「服务端是否已重启到同版本」
-    const SERVER_VERSION = '0.6.15';
+    const SERVER_VERSION = '0.6.16';
 
     const ROUTE = '/api/agenteam';
     let rpcSeq = 0;
@@ -264,6 +264,8 @@ window.__ModuleLoader__.load({
             memberIds: on ? [...d.memberIds, id] : d.memberIds.filter((x) => x !== id),
             // 选中成员时自动带入其全局人格作为该群聊默认角色（可在本群聊单独改）
             roles: on && ep ? { ...d.roles, [id]: ep.persona || '' } : d.roles,
+            // 主持/总结：默认选第一个选中的模型（用户没手动指定时）
+            summarizerId: !d.summarizerId && on ? id : d.summarizerId,
           };
         });
       };
@@ -395,7 +397,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.75'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.76'),
                 state.serverVersion === SERVER_VERSION
                   ? h('span', { title: '服务端已加载新版（重启成功）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-success-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, '服务端 ✓')
                   : h('span', { title: '服务端还是旧代码：请重启 DSH（F5 只刷新页面，不重载插件）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-error-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, state.serverVersion ? `服务端旧版（${state.serverVersion}）⚠ 重启` : '服务端未响应 ⚠'),
@@ -671,6 +673,14 @@ window.__ModuleLoader__.load({
                         return ep ? h('option', { key: ep.id, value: ep.id }, ep.name) : null;
                       }),
                       ),
+                      (() => {
+                        const sumId = roomDraft.summarizerId || roomDraft.memberIds[0] || '';
+                        const sumEp = (state.endpoints || []).find((e) => e.id === sumId);
+                        return sumEp
+                          ? h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
+                              `预设人格：${(sumEp.persona || '（无，使用默认主持/总结指令）').slice(0, 90)}${(sumEp.persona || '').length > 90 ? '…' : ''}`)
+                          : null;
+                      })(),
                       h('span', { style: muted }, '同一个模型兼任主持人（主持人/抢答模式）与总结：讨论停止后由它通读转录出结论。'),
                     )
                   : null,

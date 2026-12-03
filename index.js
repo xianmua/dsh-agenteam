@@ -27,7 +27,7 @@ import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
-const PLUGIN_VERSION = '0.6.23'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
+const PLUGIN_VERSION = '0.6.24'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -174,8 +174,58 @@ async function runCodeFences(room, content, cfg, paths, store, memberName) {
 }
 
 /* 成员只读工具（v0.82）：```tool {"tool":"ls","path":"目录"} ``` JSON 围栏。
- * 可选：ls 列目录 / read_file 读文件 / grep 搜文本 / web_fetch 抓网页（只读）；
- * write_file 需"完全权限"（codeToolOn），与 ```shell 同级：完全权限 = 任意路径写文件（受 DSH 沙箱约束）。 */
+ * 可选：ls 列目录 / read_file 读文件 / grep 搜文本 / web_fetch 抓网页 / load_skill 读技能包（只读）；
+ * write_file 需"完全权限"（codeToolOn），与 ```shell 同级：完全权限 = 任意路径写文件。 */
+// load_skill 的查找根：优先环境变量，否则常见 skill 仓库位置（找到的第一个同名目录即命中）
+const SKILL_ROOTS = (process.env.AGENTEAM_SKILL_ROOT
+  ? [process.env.AGENTEAM_SKILL_ROOT]
+  : [
+      'D:\\Works\\yuchai\\yc-skills\\skills',
+      'D:\\Works\\yuchai\\rd-ipm-app\\.trae\\skills',
+      'D:\\DevApps\\mise\\config\\node\\node_modules\\@deepseek-ai\\dsh\\node_modules\\@deepseek-ai\\dsh-agent-preset\\skills',
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills'),
+    ]);
+
+function findSkillDir(name) {
+  for (const root of SKILL_ROOTS) {
+    if (!fs.existsSync(root)) continue;
+    let entries = [];
+    try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (!e.isDirectory()) continue;
+      if (e.name.toLowerCase() === name.toLowerCase()) return path.join(root, e.name);
+      // 允许深层布局：agents-team/skills/ponytail 这类两层
+      const sub = path.join(root, e.name);
+      try {
+        const subDirs = fs.readdirSync(sub, { withFileTypes: true });
+        const hit = subDirs.find((d) => d.isDirectory() && d.name.toLowerCase() === name.toLowerCase());
+        if (hit) return path.join(sub, hit.name);
+      } catch { /* ignore */ }
+    }
+  }
+  return null;
+}
+
+function listSkills() {
+  const out = [];
+  for (const root of SKILL_ROOTS) {
+    if (!fs.existsSync(root)) continue;
+    try {
+      for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!e.isDirectory()) continue;
+        if (fs.existsSync(path.join(root, e.name, 'SKILL.md')) || fs.existsSync(path.join(root, e.name, 'skill.md'))) out.push(e.name);
+        try {
+          for (const d of fs.readdirSync(path.join(root, e.name), { withFileTypes: true })) {
+            if (d.isDirectory() && (fs.existsSync(path.join(root, e.name, d.name, 'SKILL.md')) || fs.existsSync(path.join(root, e.name, d.name, 'skill.md')))) {
+              out.push(`${e.name}/${d.name}`);
+            }
+          }
+        } catch { /* ignore */ }
+      }
+    } catch { /* ignore */ }
+  }
+  return Array.from(new Set(out)).sort();
+}
 
 async function runMemberTool(tool, spec, allowWrite) {
   switch (tool) {
@@ -240,10 +290,28 @@ async function runMemberTool(tool, spec, allowWrite) {
       const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), 10000);
       try {
-        const res = await fetch(url, { signal: ctl.signal, redirect: 'follow', headers: { 'user-agent': 'dsh-agenteam/0.6.22' } });
+        const res = await fetch(url, { signal: ctl.signal, redirect: 'follow', headers: { 'user-agent': 'dsh-agenteam/0.6.24' } });
         const text = await res.text();
         return `[${res.status}] ${url}\n${text.replace(/\s+/g, ' ').trim().slice(0, 6000)}${text.length > 6000 ? '\n…（已截断）' : ''}`;
       } finally { clearTimeout(timer); }
+    }
+    case 'load_skill': {
+      const name = String(spec.name || '').trim();
+      if (!name) return '❌ 需要 name 参数（{"tool":"load_skill","name":"ponytail"}；用 {"name":"?list"} 列出全部）';
+      if (name === '?list' || name === 'list') {
+        const all = listSkills();
+        return all.length ? `可用技能（${all.length} 个）：\n${all.join('\n')}` : '（未找到任何技能目录，可用 AGENTEAM_SKILL_ROOT 指定）';
+      }
+      const dir = findSkillDir(name);
+      if (!dir) return `❌ 未找到技能「${name}」（先用 {"name":"?list"} 看有哪些）`;
+      let md = path.join(dir, 'SKILL.md');
+      if (!fs.existsSync(md)) {
+        const alt = fs.readdirSync(dir).find((f) => /^skill\.md$/i.test(f));
+        if (alt) md = path.join(dir, alt);
+        else return `❌ 技能目录存在但没有 SKILL.md：${dir}`;
+      }
+      const txt = fs.readFileSync(md, 'utf8');
+      return `📘 技能 ${name}（${md}）\n${txt.slice(0, 6000)}${txt.length > 6000 ? '\n…（已截断）' : ''}`;
     }
     case 'write_file': {
       if (!allowWrite) return '❌ write_file 需要开启「完全权限」（⚡）';
@@ -335,7 +403,7 @@ function buildPersona(ep, room, cfg, store) {
       ? '【命令执行已开启】你可以在回复末尾用 ```shell 代码块包裹要在本机执行的命令（最多 3 条），系统会执行并把输出发回群聊；只有必要时才用。'
       : '') +
     (Boolean(room?.toolOn ?? store?.toolOn ?? cfg.enableMemberTools)
-      ? '【成员工具已开启】你可以在回复末尾用 ```tool 代码块调用只读工具（最多 3 个，JSON 格式 {"tool":"ls","path":"目录"}）：ls 列目录 / read_file 读文件 / grep 搜文本 / web_fetch 抓网页；只有需要核实时才用。'
+      ? '【成员工具已开启】你可以在回复末尾用 ```tool 代码块调用只读工具（最多 3 个，JSON 格式 {"tool":"ls","path":"目录"}）：ls 列目录 / read_file 读文件 / grep 搜文本 / web_fetch 抓网页 / load_skill 读取技能包（先 {"tool":"load_skill","name":"?list"} 看有哪些）按方法执行；只有需要核实时才用。'
       : '');
   return base
     ? `${base}\n\n你正在参与多模型群聊「${room.title}」，主题：${topic}。${hint}`

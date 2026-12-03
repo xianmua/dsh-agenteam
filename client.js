@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     // 与服务端 PLUGIN_VERSION 保持一致：首页徽标据此判断「服务端是否已重启到同版本」
-    const SERVER_VERSION = '0.6.13';
+    const SERVER_VERSION = '0.6.14';
 
     const ROUTE = '/api/agenteam';
     let rpcSeq = 0;
@@ -395,7 +395,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.73'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.74'),
                 state.serverVersion === SERVER_VERSION
                   ? h('span', { title: '服务端已加载新版（重启成功）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-success-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, '服务端 ✓')
                   : h('span', { title: '服务端还是旧代码：请重启 DSH（F5 只刷新页面，不重载插件）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-error-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, state.serverVersion ? `服务端旧版（${state.serverVersion}）⚠ 重启` : '服务端未响应 ⚠'),
@@ -694,6 +694,8 @@ window.__ModuleLoader__.load({
       const [roleDraft, setRoleDraft] = React.useState({});
       // 折叠：已完成项默认收进一行（关掉即视为收尾，防止撑爆定长状态卡）
       const [todosDoneOpen, setTodosDoneOpen] = React.useState(false);
+      // 代码执行记录：默认折叠成一行，点击展开详情（按消息独立记忆）
+      const [openExec, setOpenExec] = React.useState({});
       const [todosCardOpen, setTodosCardOpen] = React.useState(false);  // 待办面板由头部按钮开关
       // 记忆上次阅览位置：按群聊保存（localStorage，刷新后仍在）
       const listRef = React.useRef(null);
@@ -1024,6 +1026,44 @@ window.__ModuleLoader__.load({
                           : (m.color || 'var(--dsw-alias-border-l2)');
                 const nameLabel = isSummary ? '📋 讨论总结' : isMod ? '🎙 主持人' : isRush ? `⚡ 抢答 ${m.name}` : (m.name || (isUser ? '你' : '模型'));
                 if (isSys) {
+                  if (m.name === '代码执行') {
+                    // 执行脚本记录：默认折叠成一行（胶囊+说明），点击展开完整命令与输出
+                    const lines = String(m.content || '').split('\n');
+                    const cmdLine = lines.find((l) => l.trim().startsWith('$ ')) || lines[0] || '';
+                    const ok = /✅/.test(m.content);
+                    const open = !!openExec[m.id];
+                    return h('div', { key: m.id, style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, padding: '1px 8px' } },
+                      h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                        h('button', {
+                          onClick: () => setOpenExec((s) => ({ ...s, [m.id]: !s[m.id] })),
+                          title: '点击展开/收起执行详情',
+                          style: {
+                            display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer',
+                            fontSize: 11, lineHeight: '16px', color: 'var(--dsw-alias-label-secondary)',
+                            border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 999,
+                            padding: '1px 8px', background: 'transparent', maxWidth: '80%',
+                          },
+                        },
+                          h('span', { style: { fontSize: 9, flexShrink: 0 } }, ok ? '✅' : '⚠️'),
+                          h('span', { style: { fontWeight: 600, flexShrink: 0 } }, '⚙ 代码执行'),
+                          h('span', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 11 } }, cmdLine),
+                          h('span', { style: { fontSize: 10, opacity: 0.7, flexShrink: 0 } }, open ? '▾' : '▸'),
+                        ),
+                        h('span', { style: { ...muted, fontSize: 10 } }, '成员执行的脚本与输出（点击展开）'),
+                      ),
+                      open
+                        ? h('div', {
+                            style: {
+                              width: '82%', maxWidth: 640, border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 8,
+                              background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 7%, transparent)',
+                              padding: '6px 10px', fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 11,
+                              whiteSpace: 'pre-wrap', wordBreak: 'break-word', textAlign: 'left',
+                              color: 'var(--dsw-alias-label-secondary)',
+                            },
+                          }, m.content)
+                        : null,
+                    );
+                  }
                   return h('div', { key: m.id, style: { textAlign: 'center', ...muted, fontSize: 11, padding: '2px 8px' } }, m.content);
                 }
                 return h('div', { key: m.id, style: { display: 'flex', gap: 8, alignItems: 'flex-start', flexDirection: isUser ? 'row-reverse' : 'row' } },

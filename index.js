@@ -27,7 +27,7 @@ import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
-const PLUGIN_VERSION = '0.6.22'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
+const PLUGIN_VERSION = '0.6.23'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -175,9 +175,7 @@ async function runCodeFences(room, content, cfg, paths, store, memberName) {
 
 /* 成员只读工具（v0.82）：```tool {"tool":"ls","path":"目录"} ``` JSON 围栏。
  * 可选：ls 列目录 / read_file 读文件 / grep 搜文本 / web_fetch 抓网页（只读）；
- * write_file 需"完全权限"（codeToolOn）且仅限写入根目录内（AGENTEAM_WRITE_ROOT，默认 DSH 数据根）。 */
-const TOOL_WRITE_ROOT = process.env.AGENTEAM_WRITE_ROOT
-  || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+ * write_file 需"完全权限"（codeToolOn），与 ```shell 同级：完全权限 = 任意路径写文件（受 DSH 沙箱约束）。 */
 
 async function runMemberTool(tool, spec, allowWrite) {
   switch (tool) {
@@ -252,7 +250,6 @@ async function runMemberTool(tool, spec, allowWrite) {
       const p = String(spec.path || '');
       if (!p) return '❌ 需要 path 参数';
       const abs = path.resolve(p);
-      if (!(abs.startsWith(TOOL_WRITE_ROOT + path.sep) || abs === TOOL_WRITE_ROOT)) return `❌ 只允许写入根目录内：${TOOL_WRITE_ROOT}`;
       const content = String(spec.content ?? '');
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, content);

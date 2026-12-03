@@ -27,7 +27,7 @@ import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
-const PLUGIN_VERSION = '0.6.19'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
+const PLUGIN_VERSION = '0.6.20'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -244,6 +244,8 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
   room.loop = true;
   let endedByKeyword = false;
   let round = 0;
+  let quietRounds = 0;   // 早停计数：连续几轮全员无新观点
+  let roundHasNew = false; // 本轮是否有人提出新观点（非"无补充/跳过"）
   room.round = 0;
   persist(paths.dataDir);
   while (room.running) {
@@ -255,6 +257,7 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
     }
     round += 1;
     room.round = round;
+    roundHasNew = false; // 每轮重置：本轮是否有人提出新观点
     persist(paths.dataDir);
     if (room.mode === 'rush') {
       // 抢答模式：主持人出题 → 全体并行抢答 → 先答到者发言
@@ -305,6 +308,7 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
             continue;
           }
           appendMessage(room, { kind: 'model', name: ep.name, endpointId: ep.id, color: ep.color, content });
+          roundHasNew = true; // 有实际发言（非"无补充/跳过"）→ 本轮不算静默
           if (store.members && store.members[ep.id]) store.members[ep.id].skipStreak = 0;
           // 危险开关：开启后成员回复里的 ```shell 代码块会被本机 shell 执行（结果回填群聊）
           await runCodeFences(room, content, cfg, paths, store, ep.name);
@@ -334,6 +338,16 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
         } catch (e) {
           console.warn(`[${PLUGIN_ID}] 主持人调用失败：${String(e?.message ?? e).slice(0, 120)}`);
         }
+      }
+    }
+    // 早停：连续 2 轮全员无新观点（都回"无补充/跳过"或没发言）→ 提前收尾；maxRounds 兜底保留
+    if (room.mode !== 'rush' && room.running) {
+      if (roundHasNew) quietRounds = 0;
+      else quietRounds += 1;
+      if (quietRounds >= 2) {
+        appendMessage(room, { kind: 'system', name: '系统', content: '连续 2 轮无人提出新观点，讨论自动早停。' });
+        room.running = false;
+        endedByKeyword = true;
       }
     }
     // 上下文自动压缩：消息满 compressAfter 条即压缩一次历史，减轻上下文负担（比按轮数更贴合 token 水位）

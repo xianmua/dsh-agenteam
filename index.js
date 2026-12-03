@@ -27,7 +27,7 @@ import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
-const PLUGIN_VERSION = '0.6.24'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
+const PLUGIN_VERSION = '0.6.25'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -469,55 +469,70 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
       persist(paths.dataDir);
       if (room.running && cfg.turnDelayMs > 0) await sleep(cfg.turnDelayMs);
     } else {
-      for (const ep of members) {
-        if (!room.running) break;
+      // 并行取词：同一轮各成员同时调用模型（各自看到"轮前"转录，速度快 N 倍），
+      // 旁白先按序回填，发言再按成员顺序回填，保持群里消息顺序稳定。
+      const narrations = [];
+      const jobs = members.map(async (ep) => {
+        const preStreak = (store.members && store.members[ep.id] && store.members[ep.id].skipStreak) || 0;
+        if (preStreak > 0) narrations.push({ ep, preStreak });
         try {
-          // 旁白：轮到该成员发言，但它前几轮都没补充（可能在忙）→ 说明后再继续尝试
-          const preStreak = (store.members && store.members[ep.id] && store.members[ep.id].skipStreak) || 0;
-          if (preStreak > 0) {
-            appendMessage(room, {
-              kind: 'system', name: '旁白',
-              content: `🎙 旁白：轮到 ${ep.name} 发言，但它前 ${preStreak} 轮都没有补充（可能在忙），本轮继续尝试。`,
-            });
-          }
           const messages = buildMessages(ep, room, cfg, store);
           const content = await askModel(ep, messages, cfg);
-          const trimmed = content.trim();
-          // 无补充即跳过：不占用消息位，避免确认性发言刷屏（允许「本轮无补充/无补充/暂不补充/跳过/过」）
-          if (/^[（(]?(本轮无补充|无补充|暂不补充|跳过|过)[)）]?[。！!.]?$/.test(trimmed)) {
-            console.warn(`[${PLUGIN_ID}] ${ep.name} 本轮无补充，跳过。`);
-            if (!store.members) store.members = {};
-            if (!store.members[ep.id]) store.members[ep.id] = {};
-            store.members[ep.id].skipStreak = (store.members[ep.id].skipStreak || 0) + 1;
-            const streak = store.members[ep.id].skipStreak;
-            if (streak >= 3) {
-              appendMessage(room, {
-                kind: 'system', name: '旁白',
-                content: `🎙 旁白：${ep.name} 已连续 ${streak} 轮没有补充（可能在忙），先暂停一轮让它回归状态。`,
-              });
-              store.members[ep.id].skipStreak = 0;
-              continue;
-            }
-            continue;
-          }
-          appendMessage(room, { kind: 'model', name: ep.name, endpointId: ep.id, color: ep.color, content });
-          roundHasNew = true; // 有实际发言（非"无补充/跳过"）→ 本轮不算静默
-          if (store.members && store.members[ep.id]) store.members[ep.id].skipStreak = 0;
-          // 危险开关：开启后成员回复里的 ```shell 代码块会被本机 shell 执行（结果回填群聊）
-          await runCodeFences(room, content, cfg, paths, store, ep.name);
-          // 成员只读工具：```tool JSON 围栏（ls/read_file/grep/web_fetch；write_file 需完全权限）
-          await runToolFences(room, content, cfg, paths, store, ep.name);
-          // 收尾信号：任何成员说"同意收尾/可以收尾/就到这里"等，当场停止讨论（不必等主持人）
-          if (/同意收尾|可以收尾|收尾吧|就到这里|就这样吧|差不多了|没(有)?其他(要)?说的?|讨论结束|结束讨论/.test(content)) {
-            room.running = false;
-            endedByKeyword = true;
-            break;
-          }
+          return { ep, content };
         } catch (e) {
+          return { ep, error: String(e?.message ?? e) };
+        }
+      });
+      for (const n of narrations) {
+        appendMessage(room, {
+          kind: 'system', name: '旁白',
+          content: `🎙 旁白：轮到 ${n.ep.name} 发言，但它前 ${n.preStreak} 轮都没有补充（可能在忙），本轮继续尝试。`,
+        });
+      }
+      persist(paths.dataDir);
+      const turns = await Promise.all(jobs);
+      for (const t of turns) {
+        if (!room.running) break;
+        const ep = t.ep;
+        if (t.error) {
           appendMessage(room, {
             kind: 'system', name: '系统',
-            content: `[${ep.name}] 调用失败：${clip(String(e?.message ?? e), 200)}（可在设置里用"测试"排查端点）`,
+            content: `[${ep.name}] 调用失败：${clip(t.error, 200)}（可在设置里用"测试"排查端点）`,
           });
+          persist(paths.dataDir);
+          continue;
+        }
+        const content = t.content;
+        const trimmed = content.trim();
+        // 无补充即跳过：不占用消息位，避免确认性发言刷屏（允许「本轮无补充/无补充/暂不补充/跳过/过」）
+        if (/^[（(]?(本轮无补充|无补充|暂不补充|跳过|过)[)）]?[。！!.]?$/.test(trimmed)) {
+          console.warn(`[${PLUGIN_ID}] ${ep.name} 本轮无补充，跳过。`);
+          if (!store.members) store.members = {};
+          if (!store.members[ep.id]) store.members[ep.id] = {};
+          store.members[ep.id].skipStreak = (store.members[ep.id].skipStreak || 0) + 1;
+          const streak = store.members[ep.id].skipStreak;
+          if (streak >= 3) {
+            appendMessage(room, {
+              kind: 'system', name: '旁白',
+              content: `🎙 旁白：${ep.name} 已连续 ${streak} 轮没有补充（可能在忙），先暂停一轮让它回归状态。`,
+            });
+            store.members[ep.id].skipStreak = 0;
+          }
+          persist(paths.dataDir);
+          continue;
+        }
+        appendMessage(room, { kind: 'model', name: ep.name, endpointId: ep.id, color: ep.color, content });
+        roundHasNew = true; // 有实际发言（非"无补充/跳过"）→ 本轮不算静默
+        if (store.members && store.members[ep.id]) store.members[ep.id].skipStreak = 0;
+        // 危险开关：开启后成员回复里的 ```shell 代码块会被本机 shell 执行（结果回填群聊）
+        await runCodeFences(room, content, cfg, paths, store, ep.name);
+        // 成员只读工具：```tool JSON 围栏（ls/read_file/grep/web_fetch/load_skill；write_file 需完全权限）
+        await runToolFences(room, content, cfg, paths, store, ep.name);
+        // 收尾信号：任何成员说"同意收尾/可以收尾/就到这里"等，当场停止讨论（不必等主持人）
+        if (/同意收尾|可以收尾|收尾吧|就到这里|就这样吧|差不多了|没(有)?其他(要)?说的?|讨论结束|结束讨论/.test(content)) {
+          room.running = false;
+          endedByKeyword = true;
+          break;
         }
         persist(paths.dataDir);
         if (room.running && cfg.turnDelayMs > 0) await sleep(cfg.turnDelayMs);
@@ -540,7 +555,7 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
       if (roundHasNew) quietRounds = 0;
       else quietRounds += 1;
       if (quietRounds >= 2) {
-        appendMessage(room, { kind: 'system', name: '系统', content: '连续 2 轮无人提出新观点，讨论自动早停。' });
+        appendMessage(room, { kind: 'system', name: '系统', content: '连续 2 轮无人提出新观点，讨论自动早停。（点 ▶ 开始讨论 可继续）' });
         room.running = false;
         endedByKeyword = true;
       }
@@ -557,7 +572,7 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
     // 轮次上限：到点自动收尾（视为自然收尾，触发自动总结），防止无限讨论。优先用群聊级设置，缺省回落全局配置。
     const cap = room.maxRounds || cfg.maxRounds;
     if (room.running && cap > 0 && round >= cap) {
-      appendMessage(room, { kind: 'system', name: '系统', content: `已达轮次上限（${cap} 轮），讨论自动收尾。` });
+      appendMessage(room, { kind: 'system', name: '系统', content: `已达轮次上限（${cap} 轮），讨论自动收尾。（点 ▶ 开始讨论 可继续）` });
       room.running = false;
       endedByKeyword = true;
     }

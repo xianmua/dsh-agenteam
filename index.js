@@ -26,7 +26,7 @@ import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
-const PLUGIN_VERSION = '0.6.9'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
+const PLUGIN_VERSION = '0.6.10'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -686,8 +686,7 @@ function readPiAiProviderConns() {
 }
 
 // 枚举 DSH 全局已注册 provider 及其模型目录（实时目录），拼上连接信息。
-async function collectDshModels(ctx) {
-  const llm = ctx && ctx.llm;
+async function collectDshModels(llm) {
   const items = [];
   if (!llm || typeof llm.listProviders !== 'function') return items;
   let providers = [];
@@ -718,6 +717,30 @@ async function collectDshModels(ctx) {
     }
   }
   return items;
+}
+
+// 安全注入 llm 服务：cordis 不允许未声明就读取 ctx.llm（会抛 "cannot get property llm without inject"）。
+// 用 ctx.inject(['llm']) 在服务就绪后取用；4s 超时或注入不可用时返回空列表。
+function withLlm(ctx, cb) {
+  if (!ctx || typeof ctx.inject !== 'function' || typeof cb !== 'function') {
+    return Promise.resolve([]);
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (!done) { done = true; resolve([]); }
+    }, 4000);
+    ctx.inject(['llm'], (scoped) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        resolve(cb(scoped.llm));
+      } catch {
+        resolve([]);
+      }
+    });
+  });
 }
 
 function createRoom(store, p) {
@@ -927,7 +950,7 @@ function registerClientRpc(ctx, cfg, paths, store) {
           case 'endpoint-import-models': {
             // 一键导入 DSH 全局模型：枚举 ctx.llm 实时目录，拼上 cordis.patch.yml 里的连接信息，
             // 已存在的端点跳过；apiKey 不落盘，只记环境变量名（apiKeyEnv），调用时解析。
-            const items = await collectDshModels(ctx);
+            const items = await withLlm(ctx, (llm) => collectDshModels(llm));
             if (!items.length) throw new Error('DSH 里没有可导入的模型（请先在「设置 → 模型」里配置）');
             const usable = items.filter((m) => m.id && m.baseURL);
             const noConnection = items.length - usable.length;

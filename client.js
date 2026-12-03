@@ -142,7 +142,7 @@ window.__ModuleLoader__.load({
       const [msg, setMsg] = React.useState('');
       const [showCreate, setShowCreate] = React.useState(false);
       const [showMembers, setShowMembers] = React.useState(false);
-      const [roomDraft, setRoomDraft] = React.useState({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], anchorTopic: '', anchorItems: '', maxRounds: 50 });
+      const [roomDraft, setRoomDraft] = React.useState({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], maxRounds: 50 });
       const [rolePickerOpen, setRolePickerOpen] = React.useState(false);
       const [roomMsg, setRoomMsg] = React.useState('');
       const [presetMsg, setPresetMsg] = React.useState('');
@@ -285,7 +285,7 @@ window.__ModuleLoader__.load({
       const isRoleOn = (name) => roomDraft.extraRoles.some((x) => x.name === name);
       // 打开创建弹窗：成员一个都不预选（默认不选上），由用户自己勾选大模型、按需添加角色
       const openCreate = () => {
-        setRoomDraft({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], anchorTopic: '', anchorItems: '', maxRounds: 50 });
+        setRoomDraft({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], maxRounds: 50 });
         setRoomMsg('');
         setShowCreate(true);
       };
@@ -298,14 +298,12 @@ window.__ModuleLoader__.load({
             name: r.name, persona: r.persona, color: r.color,
             roomPersona: roomDraft.roles[r.id] ?? r.persona,
           }));
-          const anchorItems = roomDraft.anchorItems.split('\n').map((s) => s.trim()).filter(Boolean);
           const r = await rpc('room-create', {
             title: roomDraft.title.trim(), topic: roomDraft.topic, mode: roomDraft.mode,
             memberIds: roomDraft.memberIds, roles, roleMembers, summarizerId: roomDraft.summarizerId,
-            anchor: { topic: roomDraft.anchorTopic.trim(), items: anchorItems },
             maxRounds: roomDraft.maxRounds,
           });
-          setRoomDraft({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], anchorTopic: '', anchorItems: '', maxRounds: 50 });
+          setRoomDraft({ title: '', topic: '', mode: 'moderator', memberIds: [], summarizerId: '', roles: {}, extraRoles: [], maxRounds: 50 });
           setShowCreate(false);
           onOpen(r.room.id);
         } catch (e) { setRoomMsg(`创建失败：${String(e).slice(0, 80)}`); }
@@ -395,7 +393,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.69'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.70'),
                 state.serverVersion === '0.6.7'
                   ? h('span', { title: '服务端已加载新版（重启成功）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-success-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, '服务端 ✓')
                   : h('span', { title: '服务端还是旧代码：请重启 DSH（F5 只刷新页面，不重载插件）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-error-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, state.serverVersion ? `服务端旧版（${state.serverVersion}）⚠ 重启` : '服务端未响应 ⚠'),
@@ -554,13 +552,6 @@ window.__ModuleLoader__.load({
                 }, '创建并进入'),
               ),
               h(Field, { label: '主题', wide: true }, h('textarea', { style: { ...inputStyle, minHeight: 34, resize: 'vertical', width: '100%' }, value: roomDraft.topic, placeholder: '可选：讨论背景 / 要解决的问题 / 期望产出的结论', onChange: (e) => setRoomDraft({ ...roomDraft, topic: e.target.value }) })),
-              h(Field, { label: '锚点（会前议题 / 下一步清单）', wide: true },
-                h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-                  h('textarea', { style: { ...inputStyle, minHeight: 30, resize: 'vertical', width: '100%', fontSize: 11 }, value: roomDraft.anchorTopic, placeholder: '议题：一句话锚定本次要解决什么（如：给 Agenteam 定一套标准讨论流程）', onChange: (e) => setRoomDraft({ ...roomDraft, anchorTopic: e.target.value }) }),
-                  h('textarea', { style: { ...inputStyle, minHeight: 48, resize: 'vertical', width: '100%', fontSize: 11 }, value: roomDraft.anchorItems, placeholder: '下一步动作清单（每行一条，讨论中可勾选）：\n- 先用真实小议题试跑 15 分钟\n- 产出 2 条可落地动作', onChange: (e) => setRoomDraft({ ...roomDraft, anchorItems: e.target.value }) }),
-                  h('span', { style: muted }, '锚点卡片会置顶在群聊里；讨论中勾选即完成，收尾后主持人自动汇总待办。'),
-                ),
-              ),
               h(Field, { label: '成员', wide: true },
                 h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
                   h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, '大模型（默认都不选，点击勾选要加入的成员）'),
@@ -722,15 +713,8 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState('');
       const [text, setText] = React.useState('');
       const [copiedId, setCopiedId] = React.useState(null);
-      const [showRoles, setShowRoles] = React.useState(false);
-      const [roleDraft, setRoleDraft] = React.useState({});
-      const [anchorEdit, setAnchorEdit] = React.useState(false);
-      const [anchorEditTopic, setAnchorEditTopic] = React.useState('');
-      const [anchorEditItems, setAnchorEditItems] = React.useState('');
       // 折叠：已完成项默认收进一行（关掉即视为收尾，防止撑爆定长状态卡）
-      const [anchorDoneOpen, setAnchorDoneOpen] = React.useState(false);
       const [todosDoneOpen, setTodosDoneOpen] = React.useState(false);
-      const [anchorCardOpen, setAnchorCardOpen] = React.useState(true); // 锚点面板默认展开（P0）
       const [todosCardOpen, setTodosCardOpen] = React.useState(false);  // 待办面板由头部按钮开关
       // 记忆上次阅览位置：按群聊保存（localStorage，刷新后仍在）
       const listRef = React.useRef(null);
@@ -816,22 +800,6 @@ window.__ModuleLoader__.load({
         catch (e) { setErr(String(e).slice(0, 80)); }
         setBusy('');
       };
-      const saveRoles = async () => {
-        setBusy('room-update-roles');
-        setErr('');
-        try {
-          const r = await rpc('room-update-roles', { id: roomId, roles: roleDraft });
-          setRoom(r.room);
-          setShowRoles(false);
-        } catch (e) { setErr(String(e).slice(0, 80)); }
-        setBusy('');
-      };
-      const openAnchorEdit = () => {
-        setAnchorEdit(true);
-        setAnchorEditTopic(room?.anchor?.topic || '');
-        setAnchorEditItems((room?.anchor?.items || []).map((x) => x.text).join('\n'));
-      };
-      const closeAnchorEdit = () => { setAnchorEdit(false); setAnchorEditTopic(''); setAnchorEditItems(''); };
       // 群聊级危险开关：只对本群聊成员生效（允许执行本机命令）
       const setRoomCodeTool = async (on) => {
         setErr('');
@@ -851,12 +819,6 @@ window.__ModuleLoader__.load({
         } catch (e) { setErr(`压缩失败：${String(e).slice(0, 80)}`); }
         setBusy('');
       };
-      // 锚点面板开关：展开时若还没设过锚点，直接进入编辑态，内容一步到位
-      const toggleAnchorCard = () => {
-        const next = !anchorCardOpen;
-        setAnchorCardOpen(next);
-        if (next && !(room?.anchor?.topic || (room?.anchor?.items || []).length)) openAnchorEdit();
-      };
       // 清空上下文：删除全部消息，只留一条系统说明
       const clearContext = async () => {
         setErr('');
@@ -868,28 +830,10 @@ window.__ModuleLoader__.load({
         } catch (e) { setErr(`清空失败：${String(e).slice(0, 80)}`); }
         setBusy('');
       };
-      const saveAnchor = async () => {
-        setBusy('room-update-anchor');
-        setErr('');
-        try {
-          const items = anchorEditItems.split('\n').map((s) => s.trim()).filter(Boolean);
-          await rpc('room-update-anchor', { id: roomId, anchor: { topic: anchorEditTopic.trim(), items } });
-          closeAnchorEdit();
-        } catch (e) { setErr(String(e).slice(0, 80)); }
-        setBusy('');
-      };
       const checkItem = async (list, itemId, done) => {
         setBusy('room-check-item');
         setErr('');
         try { await rpc('room-check-item', { id: roomId, list, itemId, done }); }
-        catch (e) { setErr(String(e).slice(0, 80)); }
-        setBusy('');
-      };
-      const removeMember = async (memberId) => {
-        if (!window.confirm('将该角色成员移出本群聊？（角色本身保留，之后可再加回）')) return;
-        setBusy('room-remove-member');
-        setErr('');
-        try { await rpc('room-remove-member', { id: roomId, memberId }); }
         catch (e) { setErr(String(e).slice(0, 80)); }
         setBusy('');
       };
@@ -913,11 +857,7 @@ window.__ModuleLoader__.load({
         ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary)' } }, '● 讨论进行中')
         : h('span', { style: muted }, '● 已暂停');
 
-      // 定长滚动状态卡：运行态/轮次/模式/消息/锚点与待办完成度（随 1s 轮询滚动更新）
-      const anchorItems = (room.anchor && room.anchor.items) || [];
-      const anchorDone = anchorItems.filter((x) => x.done).length;
-      const anchorActive = anchorItems.filter((x) => !x.done);
-      const anchorDoneList = anchorItems.filter((x) => x.done);
+      // 定长滚动状态卡：运行态/轮次/模式/消息/待办完成度（随 1s 轮询滚动更新）
       const todoItems = room.todos || [];
       const todoDone = todoItems.filter((x) => x.done).length;
       const todoActive = todoItems.filter((x) => !x.done);
@@ -954,10 +894,6 @@ window.__ModuleLoader__.load({
               disabled: !!busy,
               onClick: () => act(room.running ? 'discuss-stop' : 'discuss-start'),
             }, busy ? '处理中…' : room.running ? '⏹ 停止讨论' : '▶ 开始讨论'),
-            h('button', {
-              style: { ...btnStyle, color: showRoles ? 'var(--dsw-alias-brand-primary)' : undefined },
-              onClick: () => { setShowRoles(!showRoles); },
-            }, showRoles ? '收起角色 ✕' : '⚙ 成员角色'),
             h('select', {
               title: '成员权限：仅聊天（默认）=不执行命令；完全权限=成员可用 ```shell 在本机执行任意命令（危险）',
               value: room.codeToolOn ? 'full' : 'chat',
@@ -985,12 +921,8 @@ window.__ModuleLoader__.load({
             }, busy === 'room-clear-context' ? '清空中…' : '🧹 清空'),
             err ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, err) : null,
           ),
-          /* 按钮操作块：锚点 / 待办 面板开关 */
+          /* 按钮操作块：待办 面板开关 */
           h('div', { style: rowStyle, margin: 0 },
-            h('button', {
-              style: anchorCardOpen ? { ...miniBtn, color: 'var(--dsw-alias-brand-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent)' } : miniBtn,
-              onClick: toggleAnchorCard,
-            }, `📍 锚点 ${anchorCardOpen ? '▾' : '▸'}`),
             h('button', {
               style: todosCardOpen ? { ...miniBtn, color: 'var(--dsw-alias-brand-primary)', borderColor: 'color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, transparent)' } : miniBtn,
               onClick: () => setTodosCardOpen(!todosCardOpen),
@@ -1007,53 +939,12 @@ window.__ModuleLoader__.load({
           h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `${room.modeLabel || '主持人'}模式`),
           room.moderator ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `主持：${room.moderator}`) : null,
           h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `消息 ${room.messageCount}`),
-          anchorItems.length
-            ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
-                '锚点', h('span', { style: bar() }, h('span', { style: fill('var(--dsw-alias-state-warn-primary)', pct(anchorDone, anchorItems.length)) })), `${anchorDone}/${anchorItems.length}`,
-              )
-            : null,
           todoItems.length
             ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } },
                 '待办', h('span', { style: bar() }, h('span', { style: fill('var(--dsw-alias-state-success-primary)', pct(todoDone, todoItems.length)) })), `${todoDone}/${todoItems.length}`,
               )
             : null,
         ),
-        anchorCardOpen
-          ? ((!(room.anchor && (room.anchor.topic || (room.anchor.items || []).length)) && !anchorEdit)
-              ? h('button', { style: btnStyle, onClick: openAnchorEdit }, '📍 设置锚点')
-              : h('div', { style: { ...card, gap: 5 } },
-              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-                h('span', { style: { fontWeight: 700, fontSize: 12 } }, '📍 锚点'),
-                h('span', { style: { ...muted, fontSize: 11 } }, '会前议题 / 下一步清单（讨论中可勾选）'),
-                h('button', { style: { ...miniBtn, marginLeft: 'auto' }, onClick: anchorEdit ? closeAnchorEdit : openAnchorEdit }, anchorEdit ? '收起' : '编辑'),
-              ),
-              anchorEdit
-                ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-                    h('textarea', { style: { ...inputStyle, minHeight: 30, fontSize: 11 }, value: anchorEditTopic, placeholder: '议题：一句话锚定本次要解决什么', onChange: (e) => setAnchorEditTopic(e.target.value) }),
-                    h('textarea', { style: { ...inputStyle, minHeight: 52, fontSize: 11 }, value: anchorEditItems, placeholder: '下一步动作清单（每行一条）', onChange: (e) => setAnchorEditItems(e.target.value) }),
-                    h('button', { style: { ...primaryBtn, alignSelf: 'flex-start' }, disabled: !!busy, onClick: saveAnchor }, busy === 'room-update-anchor' ? '保存中…' : '保存锚点'),
-                  )
-                : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-                    room.anchor && room.anchor.topic ? h('div', { style: { fontSize: 12, fontWeight: 600 } }, room.anchor.topic) : null,
-                    (room.anchor && room.anchor.items.length)
-                      ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
-                          anchorActive.map((it) => h('label', { key: it.id, style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12 } },
-                            h('input', { type: 'checkbox', checked: false, onChange: () => checkItem('anchor', it.id, true) }),
-                            h('span', {}, it.text),
-                          )),
-                          doneFold(anchorDoneOpen, setAnchorDoneOpen, anchorDoneList.length),
-                          anchorDoneOpen
-                            ? anchorDoneList.map((it) => h('label', { key: it.id, style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, opacity: 0.55 } },
-                                h('input', { type: 'checkbox', checked: true, onChange: () => checkItem('anchor', it.id, false) }),
-                                h('span', { style: { textDecoration: 'line-through' } }, it.text),
-                                h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))' } }, '已归档'),
-                              ))
-                            : null,
-                        )
-                      : null,
-                  ),
-            ))
-          : null,
         (todosCardOpen && room.todos && room.todos.length)
           ? h('div', { style: { ...card, gap: 5 } },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
@@ -1076,38 +967,6 @@ window.__ModuleLoader__.load({
                           h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))' } }, '已归档'),
                         ))
                       : null,
-              ),
-            )
-          : null,
-        showRoles
-          ? h('div', { style: { ...card, gap: 6 } },
-              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-                h('span', { style: { fontWeight: 700, fontSize: 13 } }, '成员角色（每个群聊独立）'),
-                h('span', { style: { ...muted, fontSize: 11 } }, '同一模型在不同群聊可以扮演不同角色'),
-              ),
-              (room.memberList && room.memberList.length)
-                ? room.memberList.map((mb) => h('div', { key: mb.id, style: { display: 'flex', gap: 6, alignItems: 'flex-start' } },
-                    h(Avatar, { color: mb.color, name: mb.name, size: 22 }),
-                    h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 } },
-                      h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' } }, mb.name),
-                      h('textarea', {
-                        style: { ...inputStyle, minHeight: 30, resize: 'vertical', fontSize: 11 },
-                        value: roleDraft[mb.id] ?? mb.role ?? '',
-                        placeholder: '该成员在本群聊的人格/角色；留空则用成员全局人格',
-                        onChange: (e) => setRoleDraft((d) => ({ ...d, [mb.id]: e.target.value })),
-                      }),
-                    ),
-                    mb.kind === 'role'
-                      ? h('button', {
-                          style: { ...miniBtn, flexShrink: 0, color: 'var(--dsw-alias-state-error-primary)', marginTop: 4 },
-                          disabled: !!busy,
-                          onClick: () => removeMember(mb.id),
-                        }, '移出')
-                      : null,
-                  ))
-                : h('span', { style: muted }, '（无成员）'),
-              h('div', { style: { display: 'flex', gap: 6 } },
-                h('button', { style: primaryBtn, disabled: !!busy, onClick: saveRoles }, busy === 'room-update-roles' ? '保存中…' : '保存角色'),
               ),
             )
           : null,

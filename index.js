@@ -27,7 +27,7 @@ import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
-const PLUGIN_VERSION = '0.6.16'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
+const PLUGIN_VERSION = '0.6.17'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -157,10 +157,10 @@ async function runCodeFences(room, content, cfg, paths, store, memberName) {
     const cmd = String(m[1] || '').trim();
     if (cmd) {
       n += 1;
-      // 旁白：执行前先说明「该成员正在干活」，避免群里静默等待显得卡住
+      // 旁白：执行中只提示「xxx 工作中…」，完成后再由「代码执行」记录展示过程
       appendMessage(room, {
         kind: 'system', name: '旁白',
-        content: `🎙 旁白：${memberName || '成员'} 正在执行脚本（最长 ${Math.round((cfg.codeToolTimeoutMs || 30000) / 1000)} 秒），请稍候…`,
+        content: `⚙ ${memberName || '成员'} 工作中…`,
       });
       const r = await runCmd(cmd, cfg.codeToolTimeoutMs);
       appendMessage(room, {

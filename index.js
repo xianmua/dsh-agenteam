@@ -21,11 +21,12 @@
  */
 
 import fs from 'node:fs';
+import path from 'node:path';
 import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
-const PLUGIN_VERSION = '0.6.7'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
+const PLUGIN_VERSION = '0.6.8'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -78,7 +79,7 @@ function maskEndpoint(ep) {
     persona: ep.persona,
     temperature: ep.temperature,
     color: ep.color,
-    hasKey: Boolean(ep.apiKey),
+    hasKey: Boolean(ep.apiKey || (ep.apiKeyEnv ? process.env[ep.apiKeyEnv] : '')),
     kind,
   };
 }
@@ -93,6 +94,7 @@ async function askModel(ep, messages, cfg, signal) {
   const base = String(ep.baseUrl || '').trim().replace(/\/+$/, '');
   if (!base) throw new Error('端点缺少 baseUrl');
   const url = /\/chat\/completions$/.test(base) ? base : `${base}/chat/completions`;
+  const apiKey = ep.apiKey || (ep.apiKeyEnv ? process.env[ep.apiKeyEnv] : '') || '';
   const timeoutCtl = new AbortController();
   const timer = setTimeout(() => timeoutCtl.abort(), cfg.requestTimeoutMs);
   // 额外 signal 用于并发抢答时取消未中签的请求
@@ -102,7 +104,7 @@ async function askModel(ep, messages, cfg, signal) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(ep.apiKey ? { Authorization: `Bearer ${ep.apiKey}` } : {}),
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
       },
       body: JSON.stringify({
         model: ep.model,
@@ -640,7 +642,82 @@ function validateEndpoint(p) {
   };
   // apiKey 仅在显式提供时写入：编辑场景留空 = 保留旧 key
   if (p.apiKey !== undefined && p.apiKey !== null) out.apiKey = clip(p.apiKey, 300);
+  // apiKeyEnv：导入的 DSH 模型用环境变量名代替明文 key（调用时才解析）
+  if (p.apiKeyEnv !== undefined && p.apiKeyEnv !== null) out.apiKeyEnv = clip(p.apiKeyEnv, 100);
   return out;
+}
+
+/* ------------------------------------------------- 一键导入 DSH 全局模型 */
+
+// 从 profile 根目录的 cordis.patch.yml 里提取 llm-pi-ai 各 provider 的连接信息（baseURL / apiKeyEnv / api）。
+// 安装目录 = profiles/<name>/node_modules/dsh-agenteam，向上两级即 profile 根。
+function readPiAiProviderConns() {
+  const root = path.resolve(__dirname, '..', '..');
+  let text;
+  try {
+    text = fs.readFileSync(path.join(root, 'cordis.patch.yml'), 'utf8');
+  } catch {
+    return {};
+  }
+  const out = {};
+  const secRe = /- (?:id|name):\s*(?:llm-pi-ai|@deepseek-ai\/dsh-llm-pi-ai)\s*[\s\S]*?(?=\n- (?:id|name):|\s*$)/;
+  const m = text.match(secRe);
+  if (!m) return {};
+  const provStart = m[0].indexOf('providers:');
+  if (provStart < 0) return {};
+  let current = null;
+  for (const raw of m[0].slice(provStart).split('\n')) {
+    const line = raw.replace(/\s+$/, '');
+    if (/^\s{6}[A-Za-z0-9_@.\-]+:\s*$/.test(line)) {
+      current = line.trim().replace(/:\s*$/, '');
+      out[current] = {};
+      continue;
+    }
+    if (!current) continue;
+    const b = line.match(/^\s+(baseURL|apiKeyEnv|api):\s*(.*)$/);
+    if (b) {
+      const v = b[2].trim().replace(/^['"]|['"]$/g, '');
+      if (b[1] === 'baseURL') out[current].baseURL = v;
+      else if (b[1] === 'apiKeyEnv') out[current].apiKeyEnv = v;
+      else out[current].api = v;
+    }
+  }
+  return out;
+}
+
+// 枚举 DSH 全局已注册 provider 及其模型目录（实时目录），拼上连接信息。
+async function collectDshModels(ctx) {
+  const llm = ctx && ctx.llm;
+  const items = [];
+  if (!llm || typeof llm.listProviders !== 'function') return items;
+  let providers = [];
+  try {
+    providers = llm.listProviders() || [];
+  } catch {
+    providers = [];
+  }
+  const conns = readPiAiProviderConns();
+  for (const p of providers) {
+    let models = [];
+    try {
+      models = (await llm.listModels(p.id)) || [];
+    } catch {
+      models = [];
+    }
+    const conn = conns[p.id] || {};
+    for (const m of models) {
+      items.push({
+        provider: p.id,
+        providerName: p.name,
+        id: String(m.id || ''),
+        name: String(m.name || m.id || ''),
+        baseURL: conn.baseURL || '',
+        apiKeyEnv: conn.apiKeyEnv || '',
+        api: conn.api || '',
+      });
+    }
+  }
+  return items;
 }
 
 function createRoom(store, p) {
@@ -844,6 +921,49 @@ function registerClientRpc(ctx, cfg, paths, store) {
               removed: removedCount,
               endpoints: store.endpoints.map(maskEndpoint),
               rooms: store.rooms.map((r) => roomSummary(r, store)),
+            };
+            break;
+          }
+          case 'endpoint-import-models': {
+            // 一键导入 DSH 全局模型：枚举 ctx.llm 实时目录，拼上 cordis.patch.yml 里的连接信息，
+            // 已存在的端点跳过；apiKey 不落盘，只记环境变量名（apiKeyEnv），调用时解析。
+            const items = await collectDshModels(ctx);
+            if (!items.length) throw new Error('DSH 里没有可导入的模型（请先在「设置 → 模型」里配置）');
+            const usable = items.filter((m) => m.id && m.baseURL);
+            const noConnection = items.length - usable.length;
+            let added = 0;
+            let skipped = 0;
+            const byKey = new Set(store.endpoints.map((e) => `${e.baseUrl}|${e.model}|${e.name}`));
+            const byName = new Set(store.endpoints.map((e) => e.name));
+            for (const m of usable) {
+              if (store.endpoints.length >= 200) { skipped += 1; continue; }
+              const name = m.name && !byName.has(m.name) ? m.name : m.id;
+              const key = `${m.baseURL}|${m.id}|${name}`;
+              if (byKey.has(key)) { skipped += 1; continue; }
+              store.endpoints.push({
+                id: uid('e'),
+                name: clip(name, 30),
+                model: clip(m.id, 80),
+                baseUrl: m.baseURL,
+                apiKeyEnv: m.apiKeyEnv || undefined,
+                api: m.api || undefined,
+                persona: '',
+                temperature: 0.7,
+                kind: 'model',
+                color: COLORS[store.endpoints.length % COLORS.length],
+              });
+              byKey.add(key);
+              byName.add(name);
+              added += 1;
+            }
+            persist(paths.dataDir);
+            result = {
+              ok: true,
+              imported: added,
+              skipped,
+              total: items.length,
+              noConnection,
+              endpoints: store.endpoints.map(maskEndpoint),
             };
             break;
           }

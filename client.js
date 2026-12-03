@@ -136,6 +136,7 @@ window.__ModuleLoader__.load({
       const [adding, setAdding] = React.useState(false);
       const [draft, setDraft] = React.useState({ name: '', baseUrl: '', apiKey: '', model: '', persona: '', temperature: 0.7, color: '#4f8cff' });
       const [testing, setTesting] = React.useState(null);
+      const [importing, setImporting] = React.useState(false);
       const [msg, setMsg] = React.useState('');
       const [showCreate, setShowCreate] = React.useState(false);
       const [showMembers, setShowMembers] = React.useState(false);
@@ -223,6 +224,19 @@ window.__ModuleLoader__.load({
           setMsg(r.removed ? `已清理 ${r.removed} 个重复成员 ✓（同名只保留一个）` : '没有发现重复成员 ✓');
           setTimeout(() => setMsg(''), 4000);
         } catch (e) { setMsg(`清理失败：${String(e).slice(0, 80)}`); }
+      };
+      // 一键导入 DSH 全局模型：枚举 DSH 设置里配置的模型，自动补进成员库（密钥走环境变量，不落盘）
+      const importModels = async () => {
+        setMsg('');
+        setImporting(true);
+        try {
+          const r = await rpc('endpoint-import-models');
+          setState((s) => ({ ...s, endpoints: r.endpoints || s.endpoints }));
+          const conn = r.noConnection ? `，${r.noConnection} 个缺连接信息跳过` : '';
+          setMsg(r.imported ? `已导入 ${r.imported} 个模型 ✓（跳过 ${r.skipped}${conn}）` : `没有新模型可导入（已有 ${r.total} 个模型全覆盖${conn}）`);
+          setTimeout(() => setMsg(''), 5000);
+        } catch (e) { setMsg(`导入失败：${String(e).slice(0, 100)}`); }
+        setImporting(false);
       };
 
       const toggleMember = (id) => {
@@ -316,7 +330,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.67'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.68'),
                 state.serverVersion === '0.6.7'
                   ? h('span', { title: '服务端已加载新版（重启成功）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-success-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, '服务端 ✓')
                   : h('span', { title: '服务端还是旧代码：请重启 DSH（F5 只刷新页面，不重载插件）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-error-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, state.serverVersion ? `服务端旧版（${state.serverVersion}）⚠ 重启` : '服务端未响应 ⚠'),
@@ -410,6 +424,13 @@ window.__ModuleLoader__.load({
               h('div', { style: { ...rowStyle, margin: 0, justifyContent: 'space-between' } },
                 h('span', { style: { fontWeight: 700, fontSize: 15 } }, `管理成员（${eps.length}）`),
                 h('div', { style: { display: 'flex', gap: 5, alignItems: 'center' } },
+                  h('button', {
+                    type: 'button',
+                    title: '一键导入 DSH「设置 → 模型」里配置的所有模型，自动补进成员库（密钥走环境变量，不落盘）',
+                    onClick: importModels,
+                    disabled: importing,
+                    style: miniBtn,
+                  }, importing ? '导入中…' : '⬇ 导入 DSH 模型'),
                   h('button', { type: 'button', onClick: dedupeAgents, style: { ...miniBtn, color: 'var(--dsw-alias-state-warn-primary)' } }, '清理重复'),
                   h('button', { style: miniBtn, onClick: () => setShowMembers(false) }, '关闭 ✕'),
                 ),

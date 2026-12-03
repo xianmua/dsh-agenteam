@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     // 与服务端 PLUGIN_VERSION 保持一致：首页徽标据此判断「服务端是否已重启到同版本」
-    const SERVER_VERSION = '0.6.18';
+    const SERVER_VERSION = '0.6.19';
 
     const ROUTE = '/api/agenteam';
     let rpcSeq = 0;
@@ -134,7 +134,8 @@ window.__ModuleLoader__.load({
 
     function Home({ onOpen }) {
       const [state, setState] = React.useState({ endpoints: [], rooms: [] });
-      const [expanded, setExpanded] = React.useState(false);
+      const [memberExpanded, setMemberExpanded] = React.useState(false);
+      const [roleExpanded, setRoleExpanded] = React.useState(false);
       const [editingId, setEditingId] = React.useState(null);
       const [adding, setAdding] = React.useState(false);
       const [addKind, setAddKind] = React.useState('model');
@@ -327,8 +328,8 @@ window.__ModuleLoader__.load({
       const isRole = (e) => e.kind === 'role' || Boolean(e.persona);
       const memberEps = eps.filter((e) => !isRole(e));
       const roleEps = eps.filter((e) => isRole(e));
-      const shownMembers = expanded ? memberEps : memberEps.slice(0, VISIBLE);
-      const shownRoles = expanded ? roleEps : roleEps.slice(0, VISIBLE);
+      const shownMembers = memberExpanded ? memberEps : memberEps.slice(0, VISIBLE);
+      const shownRoles = roleExpanded ? roleEps : roleEps.slice(0, VISIBLE);
       const renderEpCard = (ep) => h('div', {
         key: ep.id,
         style: {
@@ -372,8 +373,8 @@ window.__ModuleLoader__.load({
           color: 'var(--dsw-alias-label-secondary)', fontSize: 12,
         },
       }, h('span', { style: { fontSize: 18, lineHeight: 1 } }, '+'), h('span', {}, label));
-      const moreBtn = (list) => list.length > VISIBLE
-        ? h('button', { type: 'button', onClick: () => setExpanded(!expanded), style: { ...miniBtn, fontWeight: 600 } }, expanded ? '收起 ↑' : `更多 ›（还有 ${list.length - VISIBLE} 位）`)
+      const moreBtn = (list, open, setOpen) => list.length > VISIBLE
+        ? h('button', { type: 'button', onClick: () => setOpen(!open), style: { ...miniBtn, fontWeight: 600 } }, open ? '收起 ↑' : `更多 ›（还有 ${list.length - VISIBLE} 位）`)
         : null;
 
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, padding: '12px 16px 20px', flex: 1, minHeight: 0, height: 'calc(100vh - var(--dsh-frame-top-clearance, 0px))', maxHeight: 'calc(100vh - var(--dsh-frame-top-clearance, 0px))', boxSizing: 'border-box', overflowY: 'auto' } },
@@ -397,7 +398,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.78'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.79'),
                 state.serverVersion === SERVER_VERSION
                   ? h('span', { title: '服务端已加载新版（重启成功）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-success-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, '服务端 ✓')
                   : h('span', { title: '服务端还是旧代码：请重启 DSH（F5 只刷新页面，不重载插件）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-error-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, state.serverVersion ? `服务端旧版（${state.serverVersion}）⚠ 重启` : '服务端未响应 ⚠'),
@@ -515,7 +516,7 @@ window.__ModuleLoader__.load({
               /* 分区一：成员（大模型，无人格） */
               h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 } },
                 h('span', { style: { fontWeight: 700, fontSize: 13 } }, `成员（大模型）${memberEps.length ? ` · ${memberEps.length}` : ''}`),
-                moreBtn(memberEps),
+                moreBtn(memberEps, memberExpanded, setMemberExpanded),
               ),
               h('div', { style: { display: 'grid', gridTemplateColumns: `repeat(${COLS}, minmax(0, 1fr))`, gap: 8 } },
                 shownMembers.map(renderEpCard),
@@ -524,7 +525,7 @@ window.__ModuleLoader__.load({
               /* 分区二：角色（带人设，可创建/删除） */
               h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 } },
                 h('span', { style: { fontWeight: 700, fontSize: 13 } }, `角色（带人设）${roleEps.length ? ` · ${roleEps.length}` : ''}`),
-                moreBtn(roleEps),
+                moreBtn(roleEps, roleExpanded, setRoleExpanded),
               ),
               h('div', { style: { display: 'grid', gridTemplateColumns: `repeat(${COLS}, minmax(0, 1fr))`, gap: 8 } },
                 shownRoles.map(renderEpCard),

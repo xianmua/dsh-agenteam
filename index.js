@@ -27,7 +27,7 @@ import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
-const PLUGIN_VERSION = '0.6.14'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
+const PLUGIN_VERSION = '0.6.15'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -148,7 +148,7 @@ function runCmd(cmd, timeoutMs) {
   });
 }
 
-async function runCodeFences(room, content, cfg, paths, store) {
+async function runCodeFences(room, content, cfg, paths, store, memberName) {
   if (!Boolean(room?.codeToolOn ?? store?.codeToolOn ?? cfg.enableCodeTool)) return;
   const re = /```(?:shell|bash|sh|cmd|powershell)\s*\n([\s\S]*?)```/g;
   let m = null;
@@ -157,6 +157,11 @@ async function runCodeFences(room, content, cfg, paths, store) {
     const cmd = String(m[1] || '').trim();
     if (cmd) {
       n += 1;
+      // 旁白：执行前先说明「该成员正在干活」，避免群里静默等待显得卡住
+      appendMessage(room, {
+        kind: 'system', name: '旁白',
+        content: `🎙 旁白：${memberName || '成员'} 正在执行脚本（最长 ${Math.round((cfg.codeToolTimeoutMs || 30000) / 1000)} 秒），请稍候…`,
+      });
       const r = await runCmd(cmd, cfg.codeToolTimeoutMs);
       appendMessage(room, {
         kind: 'system', name: '代码执行',
@@ -271,21 +276,38 @@ async function runDiscussion(ctx, cfg, paths, store, room) {
       for (const ep of members) {
         if (!room.running) break;
         try {
+          // 旁白：轮到该成员发言，但它前几轮都没补充（可能在忙）→ 说明后再继续尝试
+          const preStreak = (store.members && store.members[ep.id] && store.members[ep.id].skipStreak) || 0;
+          if (preStreak > 0) {
+            appendMessage(room, {
+              kind: 'system', name: '旁白',
+              content: `🎙 旁白：轮到 ${ep.name} 发言，但它前 ${preStreak} 轮都没有补充（可能在忙），本轮继续尝试。`,
+            });
+          }
           const messages = buildMessages(ep, room, cfg, store);
           const content = await askModel(ep, messages, cfg);
           const trimmed = content.trim();
           // 无补充即跳过：不占用消息位，避免确认性发言刷屏（允许「本轮无补充/无补充/暂不补充/跳过/过」）
           if (/^[（(]?(本轮无补充|无补充|暂不补充|跳过|过)[)）]?[。！!.]?$/.test(trimmed)) {
             console.warn(`[${PLUGIN_ID}] ${ep.name} 本轮无补充，跳过。`);
-if(!store.members)store.members={};if(!store.members[ep.id])store.members[ep.id]={};
-store.members[ep.id].skipStreak=(store.members[ep.id].skipStreak||0)+1;
-if(store.members[ep.id].skipStreak>=3){appendMessage(room,{kind:'system',name:'系统',content:`${ep.name} 已连续${store.members[ep.id].skipStreak}轮无补充，暂停一轮后回归`});store.members[ep.id].skipStreak=0;continue;}
+            if (!store.members) store.members = {};
+            if (!store.members[ep.id]) store.members[ep.id] = {};
+            store.members[ep.id].skipStreak = (store.members[ep.id].skipStreak || 0) + 1;
+            const streak = store.members[ep.id].skipStreak;
+            if (streak >= 3) {
+              appendMessage(room, {
+                kind: 'system', name: '旁白',
+                content: `🎙 旁白：${ep.name} 已连续 ${streak} 轮没有补充（可能在忙），先暂停一轮让它回归状态。`,
+              });
+              store.members[ep.id].skipStreak = 0;
+              continue;
+            }
             continue;
           }
           appendMessage(room, { kind: 'model', name: ep.name, endpointId: ep.id, color: ep.color, content });
-if(store.members&&store.members[ep.id])store.members[ep.id].skipStreak=0;
+          if (store.members && store.members[ep.id]) store.members[ep.id].skipStreak = 0;
           // 危险开关：开启后成员回复里的 ```shell 代码块会被本机 shell 执行（结果回填群聊）
-          await runCodeFences(room, content, cfg, paths, store);
+          await runCodeFences(room, content, cfg, paths, store, ep.name);
           // 收尾信号：任何成员说"同意收尾/可以收尾/就到这里"等，当场停止讨论（不必等主持人）
           if (/同意收尾|可以收尾|收尾吧|就到这里|就这样吧|差不多了|没(有)?其他(要)?说的?|讨论结束|结束讨论/.test(content)) {
             room.running = false;

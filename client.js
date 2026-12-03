@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     // 与服务端 PLUGIN_VERSION 保持一致：首页徽标据此判断「服务端是否已重启到同版本」
-    const SERVER_VERSION = '0.6.12';
+    const SERVER_VERSION = '0.6.13';
 
     const ROUTE = '/api/agenteam';
     let rpcSeq = 0;
@@ -395,7 +395,7 @@ window.__ModuleLoader__.load({
             h('div', { style: { flex: 1, minWidth: 0 } },
               h('div', { style: { fontSize: 19, fontWeight: 800, lineHeight: '24px', display: 'flex', alignItems: 'center', gap: 6 } },
                 'Agenteam',
-                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.72'),
+                h('span', { style: { fontSize: 10, fontWeight: 500, opacity: 0.55, background: 'rgba(255,255,255,0.12)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, 'v0.73'),
                 state.serverVersion === SERVER_VERSION
                   ? h('span', { title: '服务端已加载新版（重启成功）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-success-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, '服务端 ✓')
                   : h('span', { title: '服务端还是旧代码：请重启 DSH（F5 只刷新页面，不重载插件）', style: { fontSize: 10, fontWeight: 600, color: 'var(--dsw-alias-state-error-primary)', border: '1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent)', borderRadius: 999, padding: '0 6px', lineHeight: '15px' } }, state.serverVersion ? `服务端旧版（${state.serverVersion}）⚠ 重启` : '服务端未响应 ⚠'),

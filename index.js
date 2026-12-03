@@ -22,11 +22,12 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import { resolvePaths, getStore, persist } from './store.js';
 
 const PLUGIN_ID = 'dsh-agenteam';
-const PLUGIN_VERSION = '0.6.12'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
+const PLUGIN_VERSION = '0.6.13'; // 与 client.js 徽标/package.json 保持一致；state 接口返回，供前端显示"服务端是否已重启"
 const RPC_ROUTE = '/api/agenteam'; // connection.fetch 通道：必须 /api/ 前缀
 
 /* ---------------------------------------------------------------- config */
@@ -651,8 +652,10 @@ function validateEndpoint(p) {
 
 // 从 profile 根目录的 cordis.patch.yml 里提取 llm-pi-ai 各 provider 的连接信息（baseURL / apiKeyEnv / api）。
 // 安装目录 = profiles/<name>/node_modules/dsh-agenteam，向上两级即 profile 根。
+// 注意 ESM 没有 __dirname，用 import.meta.url 求当前文件目录。
 function readPiAiProviderConns() {
-  const root = path.resolve(__dirname, '..', '..');
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const root = path.resolve(here, '..', '..');
   let text;
   try {
     text = fs.readFileSync(path.join(root, 'cordis.patch.yml'), 'utf8');
